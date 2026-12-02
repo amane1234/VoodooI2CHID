@@ -28,7 +28,7 @@ const char* VoodooI2CSensorHubEventDriver::getProductName() {
 }
 
 void VoodooI2CSensorHubEventDriver::handleInterruptReport(AbsoluteTime timestamp, IOMemoryDescriptor* report, IOHIDReportType report_type, UInt32 report_id) {
-    if (!readyForReports() || report_type != kIOHIDReportTypeInput)
+    if (!sensors || !readyForReports() || report_type != kIOHIDReportTypeInput)
         return;
     
     for (int i = 0; i < sensors->getCount(); i++) {
@@ -84,8 +84,11 @@ bool VoodooI2CSensorHubEventDriver::handleStart(IOService* provider) {
     
     // setSensorHubProperties();
     
-    if (!hid_interface->open(this, 0, OSMemberFunctionCast(IOHIDInterface::InterruptReportAction, this, &VoodooI2CSensorHubEventDriver::handleInterruptReport), NULL))
+    if (!hid_interface->open(this, 0, OSMemberFunctionCast(IOHIDInterface::InterruptReportAction, this, &VoodooI2CSensorHubEventDriver::handleInterruptReport), NULL)) {
+        // handleStop() is not called when handleStart() fails: stop the sensors started above
+        releaseSensors();
         return false;
+    }
 
     PMinit();
     hid_interface->joinPMtree(this);
@@ -94,19 +97,24 @@ bool VoodooI2CSensorHubEventDriver::handleStart(IOService* provider) {
     return true;
 }
 
-void VoodooI2CSensorHubEventDriver::handleStop(IOService* provider) {
+void VoodooI2CSensorHubEventDriver::releaseSensors() {
     if (sensors) {
         while (sensors->getCount() > 0) {
             VoodooI2CSensor *sensor = OSDynamicCast(VoodooI2CSensor, sensors->getLastObject());
-            sensor->stop(this);
-            sensor->detach(this);
+            if (sensor) {
+                sensor->stop(this);
+                sensor->detach(this);
+            }
             sensors->removeObject(sensors->getCount() - 1);
         }
     }
-    
+
     OSSafeReleaseNULL(sensors);
-    
-    
+}
+
+void VoodooI2CSensorHubEventDriver::handleStop(IOService* provider) {
+    releaseSensors();
+
     PMstop();
     
     super::handleStop(provider);
@@ -149,6 +157,9 @@ IOReturn VoodooI2CSensorHubEventDriver::setPowerState(unsigned long whichState, 
 }
 
 IOReturn VoodooI2CSensorHubEventDriver::setReport(IOMemoryDescriptor* report, IOHIDReportType reportType, UInt32 reportID) {
+    // The interface is closed and cleared in willTerminate(), sensors can still send feature reports after that
+    if (!hid_interface)
+        return kIOReturnNotReady;
     return hid_interface->setReport(report, reportType, reportID);
 }
 

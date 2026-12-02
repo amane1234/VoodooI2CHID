@@ -578,7 +578,9 @@ void VoodooI2CHIDDevice::stop(IOService* provider) {
 
     PMstop();
     releaseResources();
+    IOLockLock(client_lock);
     OSSafeReleaseNULL(clients);
+    IOLockUnlock(client_lock);
     super::stop(provider);
 }
 
@@ -669,12 +671,15 @@ bool VoodooI2CHIDDevice::open(IOService *forClient, IOOptionBits options, void *
 void VoodooI2CHIDDevice::close(IOService *forClient, IOOptionBits options) {
     IOLockLock(client_lock);
 
-    for(int i = 0; i < clients->getCount(); i++) {
-        OSObject* service = clients->getObject(i);
+    // stop() stops waiting after a timeout and releases the array, so a client may still close later
+    if (clients) {
+        for (unsigned int i = 0; i < clients->getCount(); i++) {
+            OSObject* service = clients->getObject(i);
 
-        if (service == forClient) {
-            clients->removeObject(i);
-            break;
+            if (service == forClient) {
+                clients->removeObject(i);
+                break;
+            }
         }
     }
 

@@ -266,14 +266,22 @@ bool VoodooI2CHIDSYNA3602Device::init(OSDictionary* properties) {
 
     memcpy(&hid_descriptor_override, &descriptor_buffer, sizeof(VoodooI2CHIDDeviceHIDDescriptor));
 
+    static_assert(sizeof(report_buffer) == 0x01db, "wReportDescLength must match report_buffer");
+
     report_descriptor_override = reinterpret_cast<UInt8*>(IOMalloc(sizeof(report_buffer)));
+    if (!report_descriptor_override)
+        return false;
     memcpy(report_descriptor_override, &report_buffer, sizeof(report_buffer));
 
     return true;
 }
 
 void VoodooI2CHIDSYNA3602Device::free() {
-    IOFree(report_descriptor_override, hid_descriptor_override.wReportDescLength);
+    // init() can fail before the buffer is allocated
+    if (report_descriptor_override) {
+        IOFree(report_descriptor_override, hid_descriptor_override.wReportDescLength);
+        report_descriptor_override = NULL;
+    }
 
     super::free();
 }

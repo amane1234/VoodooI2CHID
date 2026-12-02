@@ -37,6 +37,7 @@ class EXPORT VoodooI2CAccelerometerSensor : public VoodooI2CSensor {
     void rotateDevice(IOOptionBits rotation_state);
     IOReturn setPowerState(unsigned long whichState, IOService* whatDevice) override;
     bool start(IOService* provider) override;
+    void free() override;
     static VoodooI2CSensor* withElement(IOHIDElement* sensor_element, IOService* event_driver);
 
  protected:

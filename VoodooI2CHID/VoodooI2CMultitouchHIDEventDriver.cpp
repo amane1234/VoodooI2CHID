@@ -1140,7 +1140,8 @@ void VoodooI2CMultitouchHIDEventDriver::notificationHIDAttachedHandlerGated(IOSe
 
         // ignore touchscreens
         // (compare the full values: unsigned8BitValue() truncated vendor pages such as 0xFF01 down to 0x01)
-        if (primary_usage_page->unsigned32BitValue() != kHIDPage_Digitizer && primary_usage->unsigned32BitValue() != kHIDUsage_Dig_TouchScreen) {
+        // (only Digitizer/TouchScreen is a touchscreen: other digitizers such as pen tablets are pointer devices)
+        if (!(primary_usage_page->unsigned32BitValue() == kHIDPage_Digitizer && primary_usage->unsigned32BitValue() == kHIDUsage_Dig_TouchScreen)) {
             attached_hid_pointer_devices->setObject(newService);
             IOLog("%s: USB pointer HID device published: %s, # devices: %d\n", getName(), path, attached_hid_pointer_devices->getCount());
         }

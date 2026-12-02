@@ -208,6 +208,7 @@ bool VoodooI2CSensor::start(IOService* provider) {
 
 void VoodooI2CSensor::stop(IOService* provider) {
     PMstop();
+    super::stop(provider);
 }
 
 IOReturn VoodooI2CSensor::setPowerState(unsigned long whichState, IOService* whatDevice) {

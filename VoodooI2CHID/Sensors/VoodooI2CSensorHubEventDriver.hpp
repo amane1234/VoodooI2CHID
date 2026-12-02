@@ -46,6 +46,7 @@ class EXPORT VoodooI2CSensorHubEventDriver : public IOHIDEventService {
     const char* getProductName();
     void handleInterruptReport(AbsoluteTime timestamp, IOMemoryDescriptor* report, IOHIDReportType report_type, UInt32 report_id);
     IOReturn parseSensorParent(IOHIDElement* parent);
+    void releaseSensors();
 };
 
 

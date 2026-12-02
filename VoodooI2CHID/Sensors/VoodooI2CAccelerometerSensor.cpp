@@ -28,8 +28,11 @@ IOFramebuffer* VoodooI2CAccelerometerSensor::getFramebuffer() {
             IORegistryEntry *entry = parent ? parent->getParentEntry(gIOServicePlane) : NULL;
             if (entry)
                 framebuffer = reinterpret_cast<IOFramebuffer*>(entry->metaCast("IOFramebuffer"));
-            if (framebuffer)
+            if (framebuffer) {
+                // Keep it alive after the iterator is gone; released in free()
+                framebuffer->retain();
                 IOLog("%s::Got active framebuffer\n", getName());
+            }
         }
         
         iterator->release();
@@ -102,6 +105,11 @@ void VoodooI2CAccelerometerSensor::rotateDevice(IOOptionBits rotation_state) {
     current_rotation = rotation_state;
 }
 
+void VoodooI2CAccelerometerSensor::free() {
+    OSSafeReleaseNULL(active_framebuffer);
+    super::free();
+}
+
 IOReturn VoodooI2CAccelerometerSensor::setPowerState(unsigned long whichState, IOService* whatDevice) {
     // The return value is an acknowledgement delay in microseconds, not an IOReturn
     if (whatDevice != this)
@@ -161,7 +169,8 @@ bool VoodooI2CAccelerometerSensor::start(IOService* provider) {
         setElementValue(change_sensitivity, 3);
     }
 
-    active_framebuffer = getFramebuffer();
+    if (!active_framebuffer)
+        active_framebuffer = getFramebuffer();
     
     return true;
 }
