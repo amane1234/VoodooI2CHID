@@ -15,20 +15,15 @@ OSDefineMetaClassAndStructors(VoodooI2CPrecisionTouchpadHIDEventDriver, VoodooI2
 
 void VoodooI2CPrecisionTouchpadHIDEventDriver::enterPrecisionTouchpadMode() {
     ready = false;
-    int retry = 0;
 
-    // Wait until input_mode becomes available
-    while (!digitiser.input_mode && retry < kMaxRetries) {
-        IOSleep(50);
-        retry++;
-    }
-    
-    // Still not ready -> give up
+    // input_mode is set by parseElements() in handleStart(), before the power driver is
+    // registered, and is never cleared, so it cannot appear later. handleStart() fails
+    // without it; this guard only keeps a stray call from dereferencing NULL.
     if (!digitiser.input_mode) {
-        IOLog("VoodooI2CHID: retry limit reached\n");
+        IOLog("%s::%s No Input Mode element, cannot enter Precision Touchpad Mode\n", getName(), name);
         return;
     }
-    
+
     UInt8 inputMode[] = { INPUT_MODE_TOUCHPAD };
     OSData *value;
 
@@ -45,12 +40,10 @@ void VoodooI2CPrecisionTouchpadHIDEventDriver::enterPrecisionTouchpadMode() {
 
     // Use setDataValue as it does not check for duplicate writes
     value = OSData::withBytes(inputMode, sizeof(inputMode));
-    
     if (!value) {
-        IOLog("VoodooI2CHID: failed to allocate memory for input mode setDataValue\n");
+        IOLog("%s::%s Could not allocate the Input Mode report\n", getName(), name);
         return;
     }
-    
     digitiser.input_mode->setDataValue(value);
     OSSafeReleaseNULL(value);
 
@@ -88,8 +81,6 @@ bool VoodooI2CPrecisionTouchpadHIDEventDriver::handleStart(IOService* provider) 
 
     IOLog("%s::%s Putting device into Precision Touchpad Mode\n", getName(), name);
 
-    ready = false;
-    
     enterPrecisionTouchpadMode();
     if (ready)
         return true;
