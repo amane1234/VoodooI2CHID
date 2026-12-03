@@ -671,6 +671,12 @@ IOReturn VoodooI2CMultitouchHIDEventDriver::parseDigitizerElement(IOHIDElement* 
             continue;
         }
 
+        // Latency Mode (Windows PTP), feature in the touchpad collection
+        if (element->getUsagePage() == kHIDPage_Digitizer && element->getUsage() == kHIDUsage_Dig_Latency_Mode) {
+            digitiser.latency_mode = element;
+            continue;
+        }
+
         if (element->conformsTo(kHIDPage_Digitizer, kHIDUsage_Dig_ContactCountMaximum)) {
             digitiser.contact_count_maximum = element;
             continue;

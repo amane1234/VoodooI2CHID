@@ -30,9 +30,21 @@ void VoodooI2CPrecisionTouchpadHIDEventDriver::enterPrecisionTouchpadMode() {
     }
     
     UInt8 inputMode[] = { INPUT_MODE_TOUCHPAD };
-    
+    OSData *value;
+
+    // Linux hid-multitouch sets Latency Mode to high (power saving) when the touchpad
+    // is closed, which happens at every shutdown, and the touchpad keeps it while it
+    // stays powered. Windows and Linux set it back to normal (0) when they start.
+    if (digitiser.latency_mode) {
+        UInt8 normal[] = { 0 };
+        value = OSData::withBytes(normal, sizeof(normal));
+        if (value)
+            digitiser.latency_mode->setDataValue(value);
+        OSSafeReleaseNULL(value);
+    }
+
     // Use setDataValue as it does not check for duplicate writes
-    OSData *value = OSData::withBytes(inputMode, sizeof(inputMode));
+    value = OSData::withBytes(inputMode, sizeof(inputMode));
     
     if (!value) {
         IOLog("VoodooI2CHID: failed to allocate memory for input mode setDataValue\n");
