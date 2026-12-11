@@ -1,6 +1,23 @@
-# Protocol tests
+# Tests
 
-`VoodooI2CHID/VoodooI2CHIDProtocol.hpp` holds the I2C-HID wire handling of `VoodooI2CHIDDevice`: the HID descriptor layout and check, GET_REPORT/SET_REPORT command encoding, SET_REPORT framing, the length checks on input reports and GET_REPORT replies, and the polling interval policy. It has no IOKit dependency, so the kext and these host tests compile the same code.
+Two parts of `VoodooI2CHIDDevice` are plain C, so the kext and these host tests compile the same code:
+
+- `VoodooI2CHID/VoodooI2CHIDProtocol.h`: the wire protocol (below).
+- `VoodooI2CHID/VoodooI2CHIDCore.h/.c`: the device life cycle: RESET and its 12 s acknowledgement wait, power transitions with the quirks, the interrupt/polling switch and the APIC polling fallback, the input report read (generation check, change detection, delivery). It reaches the system only through `struct i2chid_ops`; `VoodooI2CHIDDevice.cpp` is the IOKit side that supplies those callbacks.
+
+Tests of the core:
+
+| Test | What it does |
+|---|---|
+| `HIDCoreTests.c` | Explicit expectations (reset, timeouts, failures, input filtering, polling, power, quirks, teardown) |
+| `HIDDiff.cpp` + `HIDReference.hpp` | Runs random event sequences through the C core and through the original C++ (`HIDReference.hpp`, the methods of `VoodooI2CHIDDevice` as of c3f4f99 copied over a fake IOKit), and requires the same system calls in the same order, the same return values and the same state after every step |
+| `fuzz_core.c` | libFuzzer target with invariants; `make test` replays random inputs and the corpus through it with ASan/UBSan, since Apple's clang has no libFuzzer |
+
+`FakeHID.h` is the simulated device and environment (scripted failures, an acknowledgement that arrives after a delay or never, fake time, trace).
+
+## Wire protocol
+
+`VoodooI2CHID/VoodooI2CHIDProtocol.h` holds the I2C-HID wire handling of `VoodooI2CHIDDevice`: the HID descriptor layout and check, GET_REPORT/SET_REPORT command encoding, SET_REPORT framing, the length checks on input reports and GET_REPORT replies, and the polling interval policy. The C++ names the tests use come from `I2CHIDCompat.hpp`.
 
 ## Unit tests
 
@@ -19,6 +36,7 @@ make -C Tests run-fuzz FUZZ_SECONDS=300
 | Target | Covers |
 |---|---|
 | `fuzz_input_read` | `getInputReport()` (length field, comparison with the previous report, payload copy), the GET_REPORT reply copy and the descriptor check |
+| `fuzz_core` | The device life cycle core with an arbitrary stream of interrupts, resets, power changes, faults and reports |
 | `fuzz_set_report` | SET_REPORT framing in an exact-size buffer, compared byte for byte with the d8e8bf6 reference and parsed back |
 
 Device data goes into exact-size heap buffers, so a read or copy past what the length checks allowed is reported by ASan. Seeds are in `corpus/<target>`; new findings go to `build/corpus/<target>`. A crash writes `crash-*` in `Tests/`; reproduce it with `./build/<target> crash-...`.

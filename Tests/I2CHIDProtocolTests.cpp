@@ -1,9 +1,9 @@
-// Unit tests for VoodooI2CHID/VoodooI2CHIDProtocol.hpp. Build and run with `make test` in this directory.
+// Unit tests for VoodooI2CHID/VoodooI2CHIDProtocol.h. Build and run with `make test` in this directory.
 //
 // GET_REPORT/SET_REPORT framing was rewritten in 851fcb3. The implementation before that (d8e8bf6) is kept
 // below as a reference, and the new encoder must produce the same bytes on the wire for every case.
 
-#include "VoodooI2CHIDProtocol.hpp"
+#include "I2CHIDCompat.hpp"
 #include "Reference.hpp"
 
 #include <cstdio>

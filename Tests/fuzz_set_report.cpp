@@ -5,7 +5,7 @@
 // an exact-size heap buffer like the kext does, then compared byte for byte with the reference encoder and
 // parsed back.
 
-#include "VoodooI2CHIDProtocol.hpp"
+#include "I2CHIDCompat.hpp"
 #include "Reference.hpp"
 
 #include <cstdlib>

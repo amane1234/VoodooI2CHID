@@ -19,53 +19,12 @@
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/hid/IOHIDElement.h>
 #include "../../../Dependencies/helpers.hpp"
-#include "VoodooI2CHIDProtocol.hpp"
-
-
-#define I2C_HID_PWR_ON  0x00
-#define I2C_HID_PWR_SLEEP 0x01
-
-
-#define I2C_HID_QUIRK_NO_IRQ_AFTER_RESET    BIT(1)
-#define I2C_HID_QUIRK_RESET_ON_RESUME       BIT(5)
-#define I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND  BIT(6)
-#define I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME BIT(7)
-
-#define HID_ANY_ID  0xFFFF
-
-#define USB_VENDOR_ID_ALPS_JP   0x044E
-
-#define I2C_VENDOR_ID_HANTICK       0x0911
-#define I2C_PRODUCT_ID_HANTICK_5288 0x5288
-
-#define I2C_VENDOR_ID_RAYDIUM       0x2386
-#define I2C_PRODUCT_ID_RAYDIUM_3118 0x3118
-
-#define I2C_VENDOR_ID_SYNAPTICS             0x06cb
-#define I2C_PRODUCT_ID_SYNAPTICS_SYNA2393   0x7a13
+#include "VoodooI2CHIDProtocol.h"
+#include "VoodooI2CHIDCore.h"
 
 
 #define EXPORT __attribute__((visibility("default")))
 
-
-static const struct i2c_hid_quirks {
-    UInt16 idVendor;
-    UInt16 idProduct;
-    UInt32 quirks;
-} i2c_hid_quirks[] = {
-    { I2C_VENDOR_ID_HANTICK, I2C_PRODUCT_ID_HANTICK_5288,
-        I2C_HID_QUIRK_NO_IRQ_AFTER_RESET },
-    { I2C_VENDOR_ID_RAYDIUM, I2C_PRODUCT_ID_RAYDIUM_3118,
-        I2C_HID_QUIRK_NO_IRQ_AFTER_RESET },
-    { USB_VENDOR_ID_ALPS_JP, HID_ANY_ID,
-        I2C_HID_QUIRK_RESET_ON_RESUME },
-    { I2C_VENDOR_ID_SYNAPTICS, I2C_PRODUCT_ID_SYNAPTICS_SYNA2393,
-        I2C_HID_QUIRK_RESET_ON_RESUME },
-    // Same VID/PID-specific power workarounds as Linux i2c-hid.
-    { 0x0488, 0x1063, I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND }, // Cirque
-    { 0x27c6, 0x0d42, I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME }, // Goodix
-    { 0, 0 }
-};
 
 class VoodooI2CDeviceNub;
 
@@ -208,7 +167,6 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
     void close(IOService *forClient, IOOptionBits options) override;
 
  protected:
-    bool awake;
     IOWorkLoop* work_loop;
     
     IOLock* client_lock;
@@ -224,14 +182,6 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
      */
 
     IOReturn resetHIDDevice();
-
-    /* Issues an I2C-HID power state command.
-     * @state The power state that the device should enter
-     *
-     * @return *kIOReturnSuccess* on successful power state change, *kIOReturnTimeout* otherwise
-     */
-
-    IOReturn setHIDPowerState(VoodooI2CState state);
 
     /* Called by the OS's power management stack to notify the driver that it should change the power state of the deice
      * @whichState The power state the device is expected to enter represented by either
@@ -268,29 +218,19 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
     IOTimerEventSource* interrupt_simulator;
     IOInterruptEventSource* interrupt_source;
     // APIC mode has no automatic fallback below the driver: a pin the BIOS did not route registers fine but
-    // never fires. A missing reset ACK with no interrupt seen so far starts this polling timer; the first
-    // real interrupt stops it again. All of this runs on the device's work loop.
+    // never fires. A missing reset ACK with no interrupt seen so far starts this polling timer (in the core);
+    // the first real interrupt stops it again.
     IOTimerEventSource* fallback_timer = nullptr;
-    bool fallback_active = false;
-    bool interrupt_seen = false;
-    void startPollingFallback();
-    void stopPollingFallback();
-    bool ready_for_input;
-    bool reset_pending = false;
-    bool reset_in_progress = false;
+    // The device life cycle lives in VoodooI2CHIDCore.c: RESET, power transitions, the interrupt and polling
+    // switch (including the polling fallback for an APIC pin that never fires) and the input report read. All
+    // of it runs on the device's work loop.
+    i2chid_core core;
+    static const struct i2chid_ops core_ops;
+    void syncCore();
+    const uint8_t* last_report = nullptr;   // where the last read_input() put the report
     IOReturn getReportGated(IOMemoryDescriptor* report, IOHIDReportType type, IOOptionBits options);
     IOReturn setReportGated(IOMemoryDescriptor* report, IOHIDReportType type, IOOptionBits options);
     IOReturn setPowerStateGated(unsigned long whichState);
-    bool is_interrupt_started = false;
-    UInt32 quirks = 0;
-
-    /* Queries the I2C-HID device for an input report
-     *
-     * This function is called from the interrupt handler in a new thread. It is thus not called from interrupt context.
-     */
-
-    void getInputReport();
-
     /*
     * This function is called when the I2C-HID device asserts its interrupt line.
     */
@@ -305,17 +245,9 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
 
     void releaseResources();
 
-    void startInterrupt();
-
-    void stopInterrupt();
-
     IOBufferMemoryDescriptor* input_storage = nullptr;
     IOBufferMemoryDescriptor* previous_input = nullptr;
     UInt16 input_capacity = 0;
-    UInt16 previous_length = 0;
-    AbsoluteTime polling_activity = 0;
-    unsigned input_generation = 0;
-    bool input_read_active = false;
 };
 
 

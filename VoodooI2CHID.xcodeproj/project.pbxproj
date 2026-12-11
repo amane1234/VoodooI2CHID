@@ -22,6 +22,9 @@
 		AC0B0C561FFB08600039AC33 /* VoodooI2CHIDTransducerWrapper.hpp in Headers */ = {isa = PBXBuildFile; fileRef = AC0B0C541FFB08600039AC33 /* VoodooI2CHIDTransducerWrapper.hpp */; };
 		AC0DE5EE1F4FFDB2006149C8 /* VoodooI2CHIDDevice.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AC0DE5EC1F4FFDB2006149C8 /* VoodooI2CHIDDevice.cpp */; };
 		AC0DE5EF1F4FFDB2006149C8 /* VoodooI2CHIDDevice.hpp in Headers */ = {isa = PBXBuildFile; fileRef = AC0DE5ED1F4FFDB2006149C8 /* VoodooI2CHIDDevice.hpp */; };
+		0CC4812074B57D7E98F3C741 /* VoodooI2CHIDProtocol.h in Headers */ = {isa = PBXBuildFile; fileRef = 9FC291E671CC249328D12C92 /* VoodooI2CHIDProtocol.h */; };
+		85F85C681CF6A154077960AB /* VoodooI2CHIDCore.h in Headers */ = {isa = PBXBuildFile; fileRef = A0245A051CD6728D60B8CF26 /* VoodooI2CHIDCore.h */; };
+		977B703AB38196FAD87C96B1 /* VoodooI2CHIDCore.c in Sources */ = {isa = PBXBuildFile; fileRef = 177A9AD7AA7A467255212949 /* VoodooI2CHIDCore.c */; };
 		AC0E628B201A629A00A31157 /* VoodooI2CSensorHubEventDriver.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AC0E6289201A629A00A31157 /* VoodooI2CSensorHubEventDriver.cpp */; };
 		AC0E628C201A629A00A31157 /* VoodooI2CSensorHubEventDriver.hpp in Headers */ = {isa = PBXBuildFile; fileRef = AC0E628A201A629A00A31157 /* VoodooI2CSensorHubEventDriver.hpp */; };
 		AC6388CC201B8E9F005E1341 /* VoodooI2CDeviceOrientationSensor.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AC6388CA201B8E9F005E1341 /* VoodooI2CDeviceOrientationSensor.cpp */; };
@@ -55,6 +58,9 @@
 		AC0DE5E61F4FFB4B006149C8 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = VoodooI2CHID/Info.plist; sourceTree = "<group>"; };
 		AC0DE5EC1F4FFDB2006149C8 /* VoodooI2CHIDDevice.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; path = VoodooI2CHIDDevice.cpp; sourceTree = "<group>"; };
 		AC0DE5ED1F4FFDB2006149C8 /* VoodooI2CHIDDevice.hpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.h; path = VoodooI2CHIDDevice.hpp; sourceTree = "<group>"; };
+		9FC291E671CC249328D12C92 /* VoodooI2CHIDProtocol.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = VoodooI2CHIDProtocol.h; path = VoodooI2CHIDProtocol.h; sourceTree = "<group>"; };
+		A0245A051CD6728D60B8CF26 /* VoodooI2CHIDCore.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = VoodooI2CHIDCore.h; path = VoodooI2CHIDCore.h; sourceTree = "<group>"; };
+		177A9AD7AA7A467255212949 /* VoodooI2CHIDCore.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = VoodooI2CHIDCore.c; path = VoodooI2CHIDCore.c; sourceTree = "<group>"; };
 		AC0E6289201A629A00A31157 /* VoodooI2CSensorHubEventDriver.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = VoodooI2CSensorHubEventDriver.cpp; path = Sensors/VoodooI2CSensorHubEventDriver.cpp; sourceTree = "<group>"; };
 		AC0E628A201A629A00A31157 /* VoodooI2CSensorHubEventDriver.hpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.h; name = VoodooI2CSensorHubEventDriver.hpp; path = Sensors/VoodooI2CSensorHubEventDriver.hpp; sourceTree = "<group>"; };
 		AC6388CA201B8E9F005E1341 /* VoodooI2CDeviceOrientationSensor.cpp */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.cpp; name = VoodooI2CDeviceOrientationSensor.cpp; path = Sensors/VoodooI2CDeviceOrientationSensor.cpp; sourceTree = "<group>"; };
@@ -114,6 +120,9 @@
 				AC0E6284201A612800A31157 /* Sensors */,
 				AC0DE5EC1F4FFDB2006149C8 /* VoodooI2CHIDDevice.cpp */,
 				AC0DE5ED1F4FFDB2006149C8 /* VoodooI2CHIDDevice.hpp */,
+				9FC291E671CC249328D12C92 /* VoodooI2CHIDProtocol.h */,
+				A0245A051CD6728D60B8CF26 /* VoodooI2CHIDCore.h */,
+				177A9AD7AA7A467255212949 /* VoodooI2CHIDCore.c */,
 				ACCFCF211F69C1DC003E4131 /* VoodooI2CMultitouchHIDEventDriver.cpp */,
 				ACCFCF221F69C1DC003E4131 /* VoodooI2CMultitouchHIDEventDriver.hpp */,
 				AC0556971F7333FB00ABFD91 /* VoodooI2CPrecisionTouchpadHIDEventDriver.cpp */,
@@ -174,6 +183,8 @@
 				ACE41BFE22FE5BCF00F75673 /* VoodooI2CHIDSYNA3602Device.hpp in Headers */,
 				AC01EEA1201E2BAB005A2988 /* VoodooI2CSensor.hpp in Headers */,
 				AC0DE5EF1F4FFDB2006149C8 /* VoodooI2CHIDDevice.hpp in Headers */,
+				0CC4812074B57D7E98F3C741 /* VoodooI2CHIDProtocol.h in Headers */,
+				85F85C681CF6A154077960AB /* VoodooI2CHIDCore.h in Headers */,
 				AC0E628C201A629A00A31157 /* VoodooI2CSensorHubEventDriver.hpp in Headers */,
 				AC01EE9D201E2B7D005A2988 /* VoodooI2CAccelerometerSensor.hpp in Headers */,
 				AC0B0C561FFB08600039AC33 /* VoodooI2CHIDTransducerWrapper.hpp in Headers */,
@@ -258,6 +269,7 @@
 				ACF66526201A762F00D211EA /* VoodooI2CSensorHubEnabler.cpp in Sources */,
 				ACE41BFD22FE5BCF00F75673 /* VoodooI2CHIDSYNA3602Device.cpp in Sources */,
 				AC0DE5EE1F4FFDB2006149C8 /* VoodooI2CHIDDevice.cpp in Sources */,
+				977B703AB38196FAD87C96B1 /* VoodooI2CHIDCore.c in Sources */,
 				AC01EEA0201E2BAB005A2988 /* VoodooI2CSensor.cpp in Sources */,
 				AC0B0C551FFB08600039AC33 /* VoodooI2CHIDTransducerWrapper.cpp in Sources */,
 				AC0ADA342017C2DC004DB693 /* VoodooI2CStylusHIDEventDriver.cpp in Sources */,

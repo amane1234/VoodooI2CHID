@@ -5,7 +5,7 @@
 // exact-size heap buffers and the copies follow the kext's length rules, so ASan reports any access
 // beyond what the length checks allowed.
 
-#include "VoodooI2CHIDProtocol.hpp"
+#include "I2CHIDCompat.hpp"
 
 #include <cstdlib>
 #include <cstring>

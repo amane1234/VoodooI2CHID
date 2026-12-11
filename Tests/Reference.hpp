@@ -4,7 +4,7 @@
 #ifndef I2CHID_TESTS_REFERENCE_HPP
 #define I2CHID_TESTS_REFERENCE_HPP
 
-#include "VoodooI2CHIDProtocol.hpp"
+#include "I2CHIDCompat.hpp"
 
 #include <cstring>
 #include <vector>

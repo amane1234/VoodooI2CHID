@@ -1,4 +1,5 @@
-# Host tests for VoodooI2CHID/VoodooI2CHIDProtocol.hpp (the same code the kext runs).
+# Host tests for the C parts of VoodooI2CHID that the kext runs: VoodooI2CHIDProtocol.h (wire protocol) and
+# VoodooI2CHIDCore.c (device life cycle: reset, power, interrupt/polling, input reports).
 #
 #   make test                 unit tests under AddressSanitizer and UBSan
 #   make fuzz                 build the libFuzzer targets
@@ -16,21 +17,46 @@ BUILD := build
 
 CXXFLAGS := -std=c++17 -O1 -g -Wall -Wextra -Werror -I$(SRC_DIR) -I.
 SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
-HEADERS := $(SRC_DIR)/VoodooI2CHIDProtocol.hpp Reference.hpp
+HEADERS := $(SRC_DIR)/VoodooI2CHIDProtocol.h I2CHIDCompat.hpp Reference.hpp
 
-FUZZERS := fuzz_input_read fuzz_set_report
+CC_FLAGS := -std=c11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -I$(SRC_DIR) -I.
+CORE := $(SRC_DIR)/VoodooI2CHIDCore.c
+CORE_HEADERS := $(SRC_DIR)/VoodooI2CHIDCore.h $(SRC_DIR)/VoodooI2CHIDProtocol.h FakeHID.h
+DIFF_CASES ?= 20000
+REPLAY_CASES ?= 100000
+
+FUZZERS := fuzz_input_read fuzz_set_report fuzz_core
 
 .PHONY: test fuzz run-fuzz clean
 
-test: $(BUILD)/unit
+test: $(BUILD)/unit $(BUILD)/hid_unit $(BUILD)/hid_diff $(BUILD)/fuzz_core_replay
 	./$(BUILD)/unit
+	./$(BUILD)/hid_unit
+	./$(BUILD)/hid_diff $(DIFF_CASES)
+	./$(BUILD)/fuzz_core_replay $(REPLAY_CASES) corpus/fuzz_core/*
+
+$(BUILD)/hid_unit: HIDCoreTests.c $(CORE) $(CORE_HEADERS) | $(BUILD)
+	$(CC) $(CC_FLAGS) $(SANITIZE) HIDCoreTests.c $(CORE) -o $@
+
+$(BUILD)/core.o: $(CORE) $(CORE_HEADERS) | $(BUILD)
+	$(CC) $(CC_FLAGS) $(SANITIZE) -c $(CORE) -o $@
+
+$(BUILD)/hid_diff: HIDDiff.cpp HIDReference.hpp $(BUILD)/core.o $(CORE_HEADERS) I2CHIDCompat.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -Wno-unused-parameter -Wno-unused-variable -Wno-non-c-typedef-for-linkage $(SANITIZE) HIDDiff.cpp $(BUILD)/core.o -o $@
+
+# libFuzzer is not available everywhere: this replays random inputs plus the corpus through the same body
+$(BUILD)/fuzz_core_replay: fuzz_core.c $(CORE) $(CORE_HEADERS) | $(BUILD)
+	$(CC) $(CC_FLAGS) -DFUZZ_REPLAY $(SANITIZE) fuzz_core.c $(CORE) -o $@
 
 $(BUILD)/unit: I2CHIDProtocolTests.cpp $(HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(SANITIZE) $< -o $@
 
 fuzz: $(addprefix $(BUILD)/,$(FUZZERS))
 
-$(BUILD)/fuzz_%: fuzz_%.cpp $(HEADERS) | $(BUILD)
+$(BUILD)/fuzz_core: fuzz_core.c $(CORE) $(CORE_HEADERS) | $(BUILD)
+	$(CC) $(CC_FLAGS) $(SANITIZE) -fsanitize=fuzzer fuzz_core.c $(CORE) -o $@
+
+$(BUILD)/fuzz_input_read $(BUILD)/fuzz_set_report: $(BUILD)/fuzz_%: fuzz_%.cpp $(HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(SANITIZE) -fsanitize=fuzzer $< -o $@
 
 run-fuzz: fuzz
