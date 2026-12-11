@@ -205,6 +205,9 @@ IOReturn VoodooI2CHIDDevice::getReportGated(IOMemoryDescriptor* report, IOHIDRep
 
 void VoodooI2CHIDDevice::interruptOccured(OSObject* owner, IOInterruptEventSource* src, int intCount) {
     // The interrupt source and command gate are attached to the same work loop.
+    interrupt_seen = true;
+    if (fallback_active)
+        stopPollingFallback();
     if (is_interrupt_started)
         getInputReport();
 }
@@ -257,6 +260,12 @@ void VoodooI2CHIDDevice::releaseResources() {
         if (interrupt_simulator->getWorkLoop())
             interrupt_simulator->getWorkLoop()->removeEventSource(interrupt_simulator);
         OSSafeReleaseNULL(interrupt_simulator);
+    }
+    if (fallback_timer) {
+        fallback_timer->cancelTimeout();
+        if (fallback_timer->getWorkLoop())
+            fallback_timer->getWorkLoop()->removeEventSource(fallback_timer);
+        OSSafeReleaseNULL(fallback_timer);
     }
     if (interrupt_source) {
         if (interrupt_source->getWorkLoop())
@@ -321,6 +330,9 @@ IOReturn VoodooI2CHIDDevice::resetHIDDeviceGated() {
                 // Like Linux i2c-hid (and this driver before), a missing reset ACK is not fatal:
                 // plenty of devices never send it but work fine afterwards.
                 IOLog("%s::%s Timeout waiting for device to complete host initiated reset, continuing\n", getName(), name);
+                // No interrupt has ever arrived on an APIC pin: it may not be routed, so poll as well
+                if (!interrupt_seen)
+                    startPollingFallback();
                 break;
             }
             if (result != THREAD_AWAKENED && result != THREAD_TIMED_OUT) {
@@ -518,6 +530,15 @@ bool VoodooI2CHIDDevice::handleStart(IOService* provider) {
             goto exit;
         }
     }
+    if (interrupt_source) {
+        // Only APIC mode needs the safety net; GPIO mode is checked by VoodooGPIO
+        auto* mode = OSDynamicCast(OSString, api->getProperty("Interrupt Mode"));
+        if (mode && mode->isEqualTo("APIC")) {
+            fallback_timer = IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &VoodooI2CHIDDevice::simulateInterrupt));
+            if (fallback_timer && work_loop->addEventSource(fallback_timer) != kIOReturnSuccess)
+                OSSafeReleaseNULL(fallback_timer);
+        }
+    }
     input_capacity = hid_descriptor.wMaxInputLength;
     if (input_capacity < 2)
         goto exit;
@@ -643,6 +664,8 @@ OSString* VoodooI2CHIDDevice::newManufacturerString() const {
 void VoodooI2CHIDDevice::simulateInterrupt(OSObject* owner, IOTimerEventSource* timer) {
     if (!is_interrupt_started)
         return;
+    if (timer == fallback_timer && !fallback_active)
+        return;
     getInputReport();
     if (!is_interrupt_started)
         return;
@@ -690,6 +713,34 @@ void VoodooI2CHIDDevice::close(IOService *forClient, IOOptionBits options) {
     super::close(forClient, options);
 }
 
+void VoodooI2CHIDDevice::startPollingFallback() {
+    if (!fallback_timer || fallback_active || interrupt_simulator || !is_interrupt_started)
+        return;
+    // Polling compares each report with the previous one to back off while idle
+    if (!previous_input) {
+        previous_input = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, 0, input_capacity);
+        if (!previous_input)
+            return;
+    }
+    IOLog("%s::%s No interrupt arrived after the reset, polling as a fallback until one does\n", getName(), name);
+    previous_length = 0;
+    clock_get_uptime(&polling_activity);
+    fallback_active = true;
+    fallback_timer->enable();
+    fallback_timer->setTimeoutMS(INTERRUPT_SIMULATOR_TIMEOUT);
+}
+
+void VoodooI2CHIDDevice::stopPollingFallback() {
+    if (!fallback_active)
+        return;
+    fallback_active = false;
+    if (fallback_timer) {
+        fallback_timer->cancelTimeout();
+        fallback_timer->disable();
+    }
+    IOLog("%s::%s Interrupts work, polling fallback stopped\n", getName(), name);
+}
+
 void VoodooI2CHIDDevice::startInterrupt() {
     if (is_interrupt_started) {
         return;
@@ -714,6 +765,11 @@ void VoodooI2CHIDDevice::stopInterrupt() {
 
     ++input_generation;
     is_interrupt_started = false;
+    if (fallback_active) {
+        fallback_active = false;
+        fallback_timer->cancelTimeout();
+        fallback_timer->disable();
+    }
     if (interrupt_simulator) {
         interrupt_simulator->cancelTimeout();
         interrupt_simulator->disable();

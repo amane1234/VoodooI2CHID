@@ -267,6 +267,14 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
     UInt16 hid_descriptor_register;
     IOTimerEventSource* interrupt_simulator;
     IOInterruptEventSource* interrupt_source;
+    // APIC mode has no automatic fallback below the driver: a pin the BIOS did not route registers fine but
+    // never fires. A missing reset ACK with no interrupt seen so far starts this polling timer; the first
+    // real interrupt stops it again. All of this runs on the device's work loop.
+    IOTimerEventSource* fallback_timer = nullptr;
+    bool fallback_active = false;
+    bool interrupt_seen = false;
+    void startPollingFallback();
+    void stopPollingFallback();
     bool ready_for_input;
     bool reset_pending = false;
     bool reset_in_progress = false;
