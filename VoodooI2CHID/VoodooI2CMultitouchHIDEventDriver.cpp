@@ -162,7 +162,8 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerReport(AbsoluteTime times
     if (!wrapper)
         return;
 
-    UInt8 finger_count = digitiser.fingers->getCount();
+    // handleStop() releases the arrays while a report can still be on its way in
+    UInt8 finger_count = digitiser.fingers ? digitiser.fingers->getCount() : 0;
 
     if (finger_count) {
         // Check if we are sending the report to the right wrapper, 99% of the time, `digitiser.current_report - 1` will
@@ -211,7 +212,7 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerReport(AbsoluteTime times
         }
     }
 
-    if (digitiser.styluses->getCount() > 0) {
+    if (digitiser.styluses && digitiser.styluses->getCount() > 0) {
         // The stylus wrapper is the last one
         wrapper = OSDynamicCast(VoodooI2CHIDTransducerWrapper, digitiser.wrappers->getLastObject());
 
