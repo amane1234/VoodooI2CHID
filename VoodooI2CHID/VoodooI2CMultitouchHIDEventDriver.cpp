@@ -7,6 +7,7 @@
 //
 
 #include "VoodooI2CMultitouchHIDEventDriver.hpp"
+#include "VoodooI2CHIDMultitouchCore.h"
 
 #include <IOKit/IOCommandGate.h>
 #include <IOKit/hid/IOHIDInterface.h>
@@ -23,23 +24,6 @@
 OSDefineMetaClassAndStructors(VoodooI2CMultitouchHIDEventDriver, IOHIDEventService);
 
 
-// The result is stored in a UInt32 by every caller, so don't squeeze it through an (signed) int
-static UInt32 scientific_pow(UInt32 significand, UInt32 base, SInt32 exponent) {
-    UInt32 ret = significand;
-
-    while (exponent > 0) {
-        ret *= base;
-        exponent--;
-    }
-
-    while (exponent < 0) {
-        ret /= base;
-        exponent++;
-    }
-
-    return ret;
-}
-
 // Adds "key == value" to an IOService matching dictionary.
 // IOService::propertyMatching() does not take over the caller's reference to the value, so the
 // temporary symbol is released here and the caller stays responsible for the value it created.
@@ -53,14 +37,9 @@ static void addMatchingProperty(OSDictionary* table, const char* key, OSObject* 
 }
 
 void VoodooI2CMultitouchHIDEventDriver::calibrateJustifiedPreferredStateElement(IOHIDElement* element, SInt32 removal_percentage) {
-    // The logical range is signed and (range * percentage) can exceed 32 bits, so don't do this in UInt32
-    SInt32 sat_min = element->getLogicalMin();
-    SInt32 sat_max = element->getLogicalMax();
-
-    SInt32 diff = static_cast<SInt32>(((static_cast<SInt64>(sat_max) - sat_min) * removal_percentage) / 200);
-
-    sat_min += diff;
-    sat_max -= diff;
+    // The arithmetic is in VoodooI2CHIDMultitouchCore (Rust)
+    SInt32 sat_min, sat_max;
+    i2chid_mt_calibrate_range(element->getLogicalMin(), element->getLogicalMax(), removal_percentage, &sat_min, &sat_max);
 
     element->setCalibration(0, 1, sat_min, sat_max);
 }
@@ -117,27 +96,15 @@ void VoodooI2CMultitouchHIDEventDriver::handleInterruptReport(AbsoluteTime times
         return;
 
     const UInt32 contact_count = digitiser.contact_count ? digitiser.contact_count->getValue() : 0;
-    if (contact_count) {
-        digitiser.current_contact_count = contact_count;
+    const UInt8 finger_count = digitiser.fingers ? digitiser.fingers->getCount() : 0;
 
-        UInt8 finger_count = digitiser.fingers ? digitiser.fingers->getCount() : 0;
-
-        if (finger_count) {
-            // Round up the result of division by finger_count
-            // This is equivalent to ceil(1.0f * digitiser.current_contact_count / finger_count)
-            digitiser.report_count = (digitiser.current_contact_count + finger_count - 1) / finger_count;
-        } else {
-            // Stylus-only digitiser: there are no finger collections to spread the contacts over
-            // (and dividing by finger_count would be a division by zero, i.e. a kernel panic)
-            digitiser.report_count = 1;
-        }
-
+    // How many reports one frame is spread over (a stylus-only digitiser has no finger collections: 1)
+    if (i2chid_mt_report_plan(contact_count, finger_count, &digitiser.current_contact_count, &digitiser.report_count))
         digitiser.current_report = 1;
-    }
 
     handleDigitizerReport(timestamp, report_id);
 
-    if (digitiser.current_report == digitiser.report_count) {
+    if (i2chid_mt_report_step(&digitiser.current_report, digitiser.report_count)) {
         VoodooI2CMultitouchEvent event;
         event.contact_count = digitiser.current_contact_count;
         event.external_buttons = digitiser.external_buttons.value();
@@ -147,8 +114,6 @@ void VoodooI2CMultitouchHIDEventDriver::handleInterruptReport(AbsoluteTime times
 
         digitiser.report_count = 1;
         digitiser.current_report = 1;
-    } else {
-        digitiser.current_report++;
     }
 }
 
@@ -173,9 +138,7 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerReport(AbsoluteTime times
 
         UInt8 first_identifier = wrapper->first_identifier->getValue();
 
-        // Round up the result of division
-        // This is equivalent to ceil(1.0f * (first_identifer + 1) / finger_count) - 1
-        UInt8 actual_index = (first_identifier + finger_count) / finger_count - 1;
+        UInt8 actual_index = i2chid_mt_wrapper_index(first_identifier, finger_count);
 
         if (actual_index != digitiser.current_report - 1) {
             wrapper = OSDynamicCast(VoodooI2CHIDTransducerWrapper, digitiser.wrappers->getObject(actual_index));
@@ -551,28 +514,8 @@ void VoodooI2CMultitouchHIDEventDriver::handleStop(IOService* provider) {
 }
 
 UInt32 VoodooI2CMultitouchHIDEventDriver::parseElementPhysicalMax(IOHIDElement* element) {
-    UInt32 physical_max = element->getPhysicalMax();
-    UInt8 raw_unit_exponent = element->getUnitExponent();
-
-    if (raw_unit_exponent >> 3) {
-        raw_unit_exponent = raw_unit_exponent | 0xf0; // Raise the 4-bit int to an 8-bit int
-    }
-
-    SInt32 unit_exponent = static_cast<SInt8>(raw_unit_exponent);
-
-    // Scale to 0.01 mm units
-    UInt32 unit = element->getUnit();
-
-    if (unit == kHIDUsage_LengthUnitCentimeter) {
-        unit_exponent += 3;
-    } else if (unit == kHIDUsage_LengthUnitInch) {
-        physical_max *= 254;
-        unit_exponent += 1;
-    }
-
-    physical_max = scientific_pow(physical_max, 10, unit_exponent);
-
-    return physical_max;
+    // The unit exponent and the scaling to 0.01 mm units are in VoodooI2CHIDMultitouchCore (Rust)
+    return i2chid_mt_physical_max(element->getPhysicalMax(), element->getUnitExponent(), element->getUnit());
 }
 
 IOReturn VoodooI2CMultitouchHIDEventDriver::parseDigitizerElement(IOHIDElement* digitiser_element) {
@@ -875,24 +818,28 @@ exit:
 }
 
 inline void VoodooI2CMultitouchHIDEventDriver::setButtonStateForUsage(VoodooI2CDigitiserTransducer* transducer, UInt32 usage, UInt32 value, AbsoluteTime timestamp) {
-    if (usage == kHIDUsage_Button_1) {
-        // Button 1 is the button integrated with the digitizer (the clickpad itself)
-        setButtonState(&transducer->physical_button, 0, value, timestamp);
-    } else if (usage <= kHIDUsage_Button_3) {
-        // Button 2/3 are external buttons, shifted down by one so the value can be sent
-        // through the trackpoint device as plain mouse buttons
-        transducer->has_secondary_button = true;
-        setButtonState(&digitiser.external_buttons, usage - kHIDUsage_Button_2, value, timestamp);
+    // Button 1 is the button integrated with the digitizer (the clickpad itself); 2 and 3 are external buttons,
+    // shifted down by one so the value can be sent through the trackpoint device as plain mouse buttons.
+    // Any other usage (0 included) is ignored.
+    UInt32 bit = 0;
+
+    switch (i2chid_mt_button_target(usage, &bit)) {
+        case I2CHID_MT_BUTTON_PHYSICAL:
+            setButtonState(&transducer->physical_button, bit, value, timestamp);
+            break;
+        case I2CHID_MT_BUTTON_EXTERNAL:
+            transducer->has_secondary_button = true;
+            setButtonState(&digitiser.external_buttons, bit, value, timestamp);
+            break;
+        default:
+            break;
     }
 }
 
 inline void VoodooI2CMultitouchHIDEventDriver::setButtonState(DigitiserTransducerButtonState* state, UInt32 bit, UInt32 value, AbsoluteTime timestamp) {
-    UInt32 buttonMask = (1U << bit); // 1U: shifting a signed 1 into bit 31 is undefined behaviour
-
-    if (value != 0)
-        state->update(state->current.value |= buttonMask, timestamp);
-    else
-        state->update(state->current.value &= ~buttonMask, timestamp);
+    // The new value goes into current first, so update() keeps it as the last value too, as it always did
+    state->current.value = i2chid_mt_button_apply(state->current.value, bit, value);
+    state->update(state->current.value, timestamp);
 }
 
 void VoodooI2CMultitouchHIDEventDriver::setDigitizerProperties() {

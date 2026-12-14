@@ -6,6 +6,12 @@
 
 **Re-entrancy.** The ops `read_input` and `gate_sleep` may open the device's work loop gate, so other entry points run on the same core while one is waiting. No Rust reference to the core is ever created: all access goes through the raw pointer, as in C. The event a gate sleep waits on is the address of the `reset_pending` / `reset_in_progress` field, as in C.
 
+## Multitouch core (`src/mt.rs`)
+
+The numbers of `VoodooI2CMultitouchHIDEventDriver` that come from the device's HID descriptor and reports, as pure functions with the C ABI of `VoodooI2CHID/VoodooI2CHIDMultitouchCore.h`: the physical size of an axis with its unit exponent, the calibration range, the 8-bit report plan (how many reports one frame is spread over) and its step, the wrapper index and the button bit arithmetic. The driver keeps the IOKit side (`IOHIDElement`, `OSArray`). `Tests/MtReference.hpp` holds the original code and `Tests/MtDiff.cpp` compares the two.
+
+Behavior kept as it was, including its oddities: a contact count that does not fit 8 bits (256 or more) is truncated, so 256 contacts plan 0 reports; `setButtonState` stores the new value as the last value too. One change: a Button page usage 0 used to shift by `usage - 2` (undefined behavior); it is ignored now.
+
 ## Build
 
 ```bash

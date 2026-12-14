@@ -41,7 +41,8 @@ test: $(BUILD)/unit $(BUILD)/hid_unit $(BUILD)/hid_diff $(BUILD)/fuzz_core_repla
 
 # The same host tests against the Rust core (VoodooI2CHIDCoreRust) instead of VoodooI2CHIDCore.c: the unit
 # tests, the differential test against the original C++ and the replay of the fuzz target
-test-rust: $(RBUILD)/hid_unit $(RBUILD)/hid_diff $(RBUILD)/fuzz_core_replay
+test-rust: $(RBUILD)/hid_unit $(RBUILD)/hid_diff $(RBUILD)/fuzz_core_replay $(RBUILD)/mt_diff
+	./$(RBUILD)/mt_diff
 	./$(RBUILD)/hid_unit
 	./$(RBUILD)/hid_diff $(DIFF_CASES)
 	./$(RBUILD)/fuzz_core_replay $(REPLAY_CASES) corpus/fuzz_core/*
@@ -56,6 +57,9 @@ $(RBUILD)/hid_unit: HIDCoreTests.c $(RUST_OBJ) $(CORE_HEADERS) | $(RBUILD)
 
 $(RBUILD)/hid_diff: HIDDiff.cpp HIDReference.hpp $(RUST_OBJ) $(CORE_HEADERS) I2CHIDCompat.hpp | $(RBUILD)
 	$(CXX) $(CXXFLAGS) -Wno-unused-parameter -Wno-unused-variable -Wno-non-c-typedef-for-linkage $(SANITIZE) HIDDiff.cpp $(RUST_OBJ) -o $@
+
+$(RBUILD)/mt_diff: MtDiff.cpp MtReference.hpp $(RUST_OBJ) $(SRC_DIR)/VoodooI2CHIDMultitouchCore.h | $(RBUILD)
+	$(CXX) $(CXXFLAGS) -Wno-unused-parameter $(SANITIZE) MtDiff.cpp $(RUST_OBJ) -o $@
 
 $(RBUILD)/fuzz_core_replay: fuzz_core.c $(RUST_OBJ) $(CORE_HEADERS) | $(RBUILD)
 	$(CC) $(CC_FLAGS) -DFUZZ_REPLAY $(SANITIZE) fuzz_core.c $(RUST_OBJ) -o $@

@@ -13,6 +13,8 @@
 #![cfg_attr(not(test), no_std)]
 #![allow(non_camel_case_types, clippy::missing_safety_doc)]
 
+pub mod mt;
+
 use core::ffi::{c_char, c_int, c_ulong, c_void};
 use core::ptr::addr_of;
 

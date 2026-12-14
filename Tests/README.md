@@ -45,6 +45,8 @@ libFuzzer needs clang with its runtime: on Linux `clang` and `libclang-rt-dev` (
 
 ## Rust core
 
+`MtDiff.cpp` compares the multitouch core (`VoodooI2CHIDMultitouchCore.h`, Rust only) with `MtReference.hpp`, the numeric code of `VoodooI2CMultitouchHIDEventDriver.cpp` as it was before: small domains exhaustively (every exponent byte, every finger count with every contact count up to 600, every pair of report counters, every finger count with every first identifier), the others sampled with boundary values.
+
 `VoodooI2CHIDCoreRust/` is `VoodooI2CHIDCore.c` ported to Rust with the same C ABI; the kext links it. `make -C Tests test-rust` runs `HIDCoreTests.c`, `HIDDiff.cpp` and the `fuzz_core` replay against the Rust object instead of the C file, so the C file remains the reference. It needs a Rust toolchain.
 
 The GitHub Actions workflow `.github/workflows/tests.yml` runs both on every push.

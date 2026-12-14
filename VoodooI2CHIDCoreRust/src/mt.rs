@@ -1,0 +1,200 @@
+//! The numeric core of VoodooI2CMultitouchHIDEventDriver (VoodooI2CHIDMultitouchCore.h): arithmetic on values
+//! from the device's HID descriptor and reports. Every operation is a pure function of its arguments; arithmetic
+//! that wraps in the C++ it replaced wraps here (`wrapping_*`), and nothing can panic.
+
+use core::ffi::c_int;
+
+const LENGTH_UNIT_CENTIMETER: u32 = 0x11;
+const LENGTH_UNIT_INCH: u32 = 0x13;
+
+pub const I2CHID_MT_BUTTON_NONE: c_int = 0;
+pub const I2CHID_MT_BUTTON_PHYSICAL: c_int = 1;
+pub const I2CHID_MT_BUTTON_EXTERNAL: c_int = 2;
+
+/// significand * 10^exponent in 32-bit unsigned arithmetic (at most about 130 steps: the exponent is an 8-bit value)
+fn scientific_pow10(significand: u32, mut exponent: i32) -> u32 {
+    let mut ret = significand;
+    while exponent > 0 {
+        ret = ret.wrapping_mul(10);
+        exponent -= 1;
+    }
+    while exponent < 0 {
+        ret /= 10;
+        exponent += 1;
+    }
+    ret
+}
+
+#[no_mangle]
+pub extern "C" fn i2chid_mt_physical_max(physical_max: u32, unit_exponent: u32, unit: u32) -> u32 {
+    let mut physical_max = physical_max;
+    let mut raw_unit_exponent = unit_exponent as u8;
+
+    if raw_unit_exponent >> 3 != 0 {
+        raw_unit_exponent |= 0xf0; // Raise the 4-bit int to an 8-bit int
+    }
+
+    let mut exponent = raw_unit_exponent as i8 as i32;
+
+    // Scale to 0.01 mm units
+    if unit == LENGTH_UNIT_CENTIMETER {
+        exponent += 3;
+    } else if unit == LENGTH_UNIT_INCH {
+        physical_max = physical_max.wrapping_mul(254);
+        exponent += 1;
+    }
+
+    scientific_pow10(physical_max, exponent)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn i2chid_mt_calibrate_range(min: i32, max: i32, removal_percentage: i32, out_min: *mut i32, out_max: *mut i32) {
+    // The logical range is signed and (range * percentage) can exceed 32 bits
+    let diff = ((max as i64 - min as i64).wrapping_mul(removal_percentage as i64) / 200) as i32;
+    *out_min = min.wrapping_add(diff);
+    *out_max = max.wrapping_sub(diff);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn i2chid_mt_report_plan(
+    contact_count: u32,
+    finger_count: u8,
+    current_contact_count: *mut u8,
+    report_count: *mut u8,
+) -> bool {
+    if contact_count == 0 {
+        return false;
+    }
+    let current = contact_count as u8;
+    *current_contact_count = current;
+    *report_count = if finger_count != 0 {
+        // Round up the result of division by finger_count
+        ((current as u32 + finger_count as u32 - 1) / finger_count as u32) as u8
+    } else {
+        // Stylus-only digitiser: there are no finger collections to spread the contacts over
+        1
+    };
+    true
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn i2chid_mt_report_step(current_report: *mut u8, report_count: u8) -> bool {
+    if *current_report == report_count {
+        return true;
+    }
+    *current_report = (*current_report).wrapping_add(1);
+    false
+}
+
+#[no_mangle]
+pub extern "C" fn i2chid_mt_wrapper_index(first_identifier: u8, finger_count: u8) -> u8 {
+    if finger_count == 0 {
+        return 0;
+    }
+    // Round up the result of division
+    ((first_identifier as u32 + finger_count as u32) / finger_count as u32 - 1) as u8
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn i2chid_mt_button_target(usage: u32, bit: *mut u32) -> c_int {
+    if usage == 1 {
+        // Button 1 is the button integrated with the digitizer (the clickpad itself)
+        *bit = 0;
+        I2CHID_MT_BUTTON_PHYSICAL
+    } else if usage == 2 || usage == 3 {
+        // Button 2/3 are external buttons, shifted down by one so the value can be sent through the
+        // trackpoint device as plain mouse buttons
+        *bit = usage - 2;
+        I2CHID_MT_BUTTON_EXTERNAL
+    } else {
+        I2CHID_MT_BUTTON_NONE
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn i2chid_mt_button_apply(current: u16, bit: u32, value: u32) -> u16 {
+    let mask = if bit < 32 { 1u32 << bit } else { 0 };
+    if value != 0 {
+        (current as u32 | mask) as u16
+    } else {
+        (current as u32 & !mask) as u16
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn physical_max_units() {
+        // 10 cm = 100 mm = 10000 units of 0.01 mm: physical_max 10, exponent 0, centimeter => 10 * 10^3
+        assert_eq!(i2chid_mt_physical_max(10, 0, 0x11), 10_000);
+        // 1 inch = 25.4 mm = 2540 units: 1 * 254 * 10^(0+1) = 2540
+        assert_eq!(i2chid_mt_physical_max(1, 0, 0x13), 2540);
+        // exponent -1 (raw 0x0F), no unit scaling
+        assert_eq!(i2chid_mt_physical_max(1000, 0x0F, 0), 100);
+        // only the low 8 bits of the exponent are used
+        assert_eq!(i2chid_mt_physical_max(5, 0x100, 0), 5);
+        // the multiplication wraps
+        assert_eq!(i2chid_mt_physical_max(u32::MAX, 0, 0x13), (u32::MAX.wrapping_mul(254)).wrapping_mul(10));
+    }
+
+    #[test]
+    fn plan_and_step() {
+        let (mut cc, mut rc) = (0u8, 0u8);
+        unsafe {
+            assert!(!i2chid_mt_report_plan(0, 5, &mut cc, &mut rc));
+            assert!(i2chid_mt_report_plan(7, 5, &mut cc, &mut rc));
+            assert_eq!((cc, rc), (7, 2));
+            assert!(i2chid_mt_report_plan(7, 0, &mut cc, &mut rc));
+            assert_eq!((cc, rc), (7, 1));
+            // 256 contacts do not fit the 8-bit field: kept as the driver always did
+            assert!(i2chid_mt_report_plan(256, 5, &mut cc, &mut rc));
+            assert_eq!((cc, rc), (0, 0));
+            let mut cur = 1u8;
+            assert!(!i2chid_mt_report_step(&mut cur, 2));
+            assert_eq!(cur, 2);
+            assert!(i2chid_mt_report_step(&mut cur, 2));
+            assert_eq!(cur, 2);
+            cur = 255;
+            assert!(!i2chid_mt_report_step(&mut cur, 0));
+            assert_eq!(cur, 0);
+        }
+    }
+
+    #[test]
+    fn wrapper_index() {
+        assert_eq!(i2chid_mt_wrapper_index(0, 5), 0);
+        assert_eq!(i2chid_mt_wrapper_index(4, 5), 0);
+        assert_eq!(i2chid_mt_wrapper_index(5, 5), 1);
+        assert_eq!(i2chid_mt_wrapper_index(255, 1), 255);
+        assert_eq!(i2chid_mt_wrapper_index(7, 0), 0);
+    }
+
+    #[test]
+    fn buttons() {
+        let mut bit = 99;
+        unsafe {
+            assert_eq!(i2chid_mt_button_target(1, &mut bit), I2CHID_MT_BUTTON_PHYSICAL);
+            assert_eq!(bit, 0);
+            assert_eq!(i2chid_mt_button_target(2, &mut bit), I2CHID_MT_BUTTON_EXTERNAL);
+            assert_eq!(bit, 0);
+            assert_eq!(i2chid_mt_button_target(3, &mut bit), I2CHID_MT_BUTTON_EXTERNAL);
+            assert_eq!(bit, 1);
+            // usage 0 used to shift by usage - 2 (undefined); it is ignored now
+            assert_eq!(i2chid_mt_button_target(0, &mut bit), I2CHID_MT_BUTTON_NONE);
+            assert_eq!(i2chid_mt_button_target(4, &mut bit), I2CHID_MT_BUTTON_NONE);
+        }
+        assert_eq!(i2chid_mt_button_apply(0, 1, 1), 2);
+        assert_eq!(i2chid_mt_button_apply(3, 0, 0), 2);
+        assert_eq!(i2chid_mt_button_apply(3, 40, 1), 3);
+    }
+
+    #[test]
+    fn calibration() {
+        let (mut a, mut b) = (0, 0);
+        unsafe { i2chid_mt_calibrate_range(0, 1000, 10, &mut a, &mut b) };
+        assert_eq!((a, b), (50, 950));
+        unsafe { i2chid_mt_calibrate_range(i32::MIN, i32::MAX, i32::MAX, &mut a, &mut b) };
+    }
+}
