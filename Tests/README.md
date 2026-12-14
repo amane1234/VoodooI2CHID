@@ -43,4 +43,8 @@ Device data goes into exact-size heap buffers, so a read or copy past what the l
 
 libFuzzer needs clang with its runtime: on Linux `clang` and `libclang-rt-dev` (or the versioned package), on macOS Homebrew `llvm` (Apple's clang has no libFuzzer). The unit tests build with any C++17 compiler.
 
+## Rust core
+
+`VoodooI2CHIDCoreRust/` is `VoodooI2CHIDCore.c` ported to Rust with the same C ABI; the kext links it. `make -C Tests test-rust` runs `HIDCoreTests.c`, `HIDDiff.cpp` and the `fuzz_core` replay against the Rust object instead of the C file, so the C file remains the reference. It needs a Rust toolchain.
+
 The GitHub Actions workflow `.github/workflows/tests.yml` runs both on every push.

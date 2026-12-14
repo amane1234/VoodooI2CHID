@@ -23,6 +23,8 @@ xcuserdata/
 *.xcscmblueprint
 *.DS_Store
 Tests/build/
+Tests/build-rust/
+target/
 Tests/crash-*
 Tests/leak-*
 Tests/timeout-*

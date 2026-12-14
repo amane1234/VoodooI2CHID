@@ -18,6 +18,11 @@ jobs:
       - name: Unit tests (ASan, UBSan)
         run: make -C Tests test CXX=clang++-18 CC=clang-18
 
+      - name: Core tests against the Rust core (ASan, UBSan)
+        run: |
+          cargo test --lib --manifest-path VoodooI2CHIDCoreRust/Cargo.toml
+          make -C Tests test-rust CXX=clang++-18 CC=clang-18
+
       - name: Fuzz each target for 60 s
         run: make -C Tests run-fuzz CXX=clang++-18 CC=clang-18 FUZZ_SECONDS=60
 

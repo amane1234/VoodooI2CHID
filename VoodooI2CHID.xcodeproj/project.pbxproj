@@ -24,7 +24,6 @@
 		AC0DE5EF1F4FFDB2006149C8 /* VoodooI2CHIDDevice.hpp in Headers */ = {isa = PBXBuildFile; fileRef = AC0DE5ED1F4FFDB2006149C8 /* VoodooI2CHIDDevice.hpp */; };
 		0CC4812074B57D7E98F3C741 /* VoodooI2CHIDProtocol.h in Headers */ = {isa = PBXBuildFile; fileRef = 9FC291E671CC249328D12C92 /* VoodooI2CHIDProtocol.h */; };
 		85F85C681CF6A154077960AB /* VoodooI2CHIDCore.h in Headers */ = {isa = PBXBuildFile; fileRef = A0245A051CD6728D60B8CF26 /* VoodooI2CHIDCore.h */; };
-		977B703AB38196FAD87C96B1 /* VoodooI2CHIDCore.c in Sources */ = {isa = PBXBuildFile; fileRef = 177A9AD7AA7A467255212949 /* VoodooI2CHIDCore.c */; };
 		AC0E628B201A629A00A31157 /* VoodooI2CSensorHubEventDriver.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AC0E6289201A629A00A31157 /* VoodooI2CSensorHubEventDriver.cpp */; };
 		AC0E628C201A629A00A31157 /* VoodooI2CSensorHubEventDriver.hpp in Headers */ = {isa = PBXBuildFile; fileRef = AC0E628A201A629A00A31157 /* VoodooI2CSensorHubEventDriver.hpp */; };
 		AC6388CC201B8E9F005E1341 /* VoodooI2CDeviceOrientationSensor.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AC6388CA201B8E9F005E1341 /* VoodooI2CDeviceOrientationSensor.cpp */; };
@@ -198,6 +197,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = AC0DE5E91F4FFB4B006149C8 /* Build configuration list for PBXNativeTarget "VoodooI2CHID" */;
 			buildPhases = (
+				C0DE0105000000000000AA01 /* Build Rust core */,
 				AC0DE5DA1F4FFB4B006149C8 /* Sources */,
 				AC0DE5DB1F4FFB4B006149C8 /* Frameworks */,
 				AC0DE5DC1F4FFB4B006149C8 /* Headers */,
@@ -255,6 +255,29 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		C0DE0105000000000000AA01 /* Build Rust core */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust core";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(SRCROOT)/VoodooI2CHIDCoreRust/target/obj/voodoo_i2c_hid_core.o",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# VoodooI2CHIDCoreRust replaces VoodooI2CHIDCore.c; the object is linked through OTHER_LDFLAGS\nset -e\nexport PATH=\"$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"\nTARGET=x86_64-apple-darwin \"${SRCROOT}/VoodooI2CHIDCoreRust/build-object.sh\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		AC0DE5DA1F4FFB4B006149C8 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -269,7 +292,6 @@
 				ACF66526201A762F00D211EA /* VoodooI2CSensorHubEnabler.cpp in Sources */,
 				ACE41BFD22FE5BCF00F75673 /* VoodooI2CHIDSYNA3602Device.cpp in Sources */,
 				AC0DE5EE1F4FFDB2006149C8 /* VoodooI2CHIDDevice.cpp in Sources */,
-				977B703AB38196FAD87C96B1 /* VoodooI2CHIDCore.c in Sources */,
 				AC01EEA0201E2BAB005A2988 /* VoodooI2CSensor.cpp in Sources */,
 				AC0B0C551FFB08600039AC33 /* VoodooI2CHIDTransducerWrapper.cpp in Sources */,
 				AC0ADA342017C2DC004DB693 /* VoodooI2CStylusHIDEventDriver.cpp in Sources */,
@@ -407,6 +429,7 @@
 				);
 				MODULE_NAME = com.alexandred.VoodooI2CHID;
 				MODULE_VERSION = 1.0.0d1;
+				OTHER_LDFLAGS = "$(SRCROOT)/VoodooI2CHIDCoreRust/target/obj/voodoo_i2c_hid_core.o";
 				PRODUCT_BUNDLE_IDENTIFIER = com.alexandred.VoodooI2CHID;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				WRAPPER_EXTENSION = kext;
@@ -429,6 +452,7 @@
 				);
 				MODULE_NAME = com.alexandred.VoodooI2CHID;
 				MODULE_VERSION = 1.0.0d1;
+				OTHER_LDFLAGS = "$(SRCROOT)/VoodooI2CHIDCoreRust/target/obj/voodoo_i2c_hid_core.o";
 				PRODUCT_BUNDLE_IDENTIFIER = com.alexandred.VoodooI2CHID;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				WRAPPER_EXTENSION = kext;

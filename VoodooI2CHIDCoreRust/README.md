@@ -1,0 +1,25 @@
+# VoodooI2CHIDCoreRust
+
+`VoodooI2CHID/VoodooI2CHIDCore.c` (the device life cycle: RESET and its acknowledgement wait, power state changes, the interrupt/polling switch and the APIC polling fallback, the input report read) ported to Rust with its original C ABI, so `VoodooI2CHIDDevice.cpp` and `VoodooI2CHIDCore.h` are unchanged. The kext links this crate's single object; the C file stays in the repository as the reference the tests compare with. `VoodooI2CHIDProtocol.h` stays C: the C++ shim uses it directly, and the three helpers the core needs from it are repeated in `src/lib.rs`.
+
+`no_std`, no allocation, no globals; the object's only undefined symbol is `memcmp` (`build-object.sh` fails if anything else appears). `panic=abort` with a trapping panic handler. `struct i2chid_core` and `struct i2chid_ops` are mirrored with `#[repr(C)]` and their size and offsets are checked at compile time; the C++ shim reads and writes core fields directly. C `bool` fields are bytes.
+
+**Re-entrancy.** The ops `read_input` and `gate_sleep` may open the device's work loop gate, so other entry points run on the same core while one is waiting. No Rust reference to the core is ever created: all access goes through the raw pointer, as in C. The event a gate sleep waits on is the address of the `reset_pending` / `reset_in_progress` field, as in C.
+
+## Build
+
+```bash
+./build-object.sh                              # host
+TARGET=x86_64-apple-darwin ./build-object.sh   # kext (rustup target add x86_64-apple-darwin)
+```
+
+The result is `target/obj/voodoo_i2c_hid_core.o`. The Xcode project runs the script as the first build phase of the VoodooI2CHID target and links the object through `OTHER_LDFLAGS`; `VoodooI2CHIDCore.c` is no longer in the target's Sources.
+
+## Test
+
+```bash
+cargo test --lib                 # Rust unit tests
+make -C ../Tests test-rust       # the C host tests against the Rust object
+```
+
+`test-rust` runs, under ASan and UBSan: the core's unit tests, the differential test against the original C++ (20,000 random event scenarios, the same system calls in the same order and the same state after every step), and the replay of the `fuzz_core` target with 100,000 random inputs plus the corpus.
