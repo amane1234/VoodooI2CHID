@@ -435,6 +435,10 @@ IOReturn VoodooI2CHIDDevice::setPowerState(unsigned long whichState, IOService* 
 }
 
 IOReturn VoodooI2CHIDDevice::setPowerStateGated(unsigned long whichState) {
+    // Power the device on through ACPI before the HID SET_POWER on wake (upstream VoodooI2CHID
+    // wake-ps0 branch). Harmless if the device has no _PS0, as in probe().
+    if (whichState != 0 && !core.awake && acpi_device)
+        acpi_device->evaluateObject("_PS0");
     return toIOReturn(i2chid_set_power_state(&core, whichState));
 }
 
