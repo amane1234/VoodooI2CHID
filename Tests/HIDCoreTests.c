@@ -23,7 +23,14 @@ static void setup(env* e, int mode, uint16_t cap) {
 static void done(env* e) { hf_free(&e->f); }
 
 static void test_quirks(void) {
-    CHECK(i2chid_lookup_quirks(0x0911, 0x5288) == I2C_HID_QUIRK_NO_IRQ_AFTER_RESET);
+    CHECK(i2chid_lookup_quirks(0x0911, 0x5288) == (I2C_HID_QUIRK_NO_IRQ_AFTER_RESET | I2C_HID_QUIRK_BAD_INPUT_SIZE));
+    CHECK(i2chid_lookup_quirks(0x048d, 0x837a) == I2C_HID_QUIRK_BAD_INPUT_SIZE);
+    CHECK(i2chid_lookup_quirks(0x048d, 0x83db) == I2C_HID_QUIRK_NO_IRQ_AFTER_RESET);
+    CHECK(i2chid_lookup_quirks(0x103c, 0x184f) == I2C_HID_QUIRK_NO_IRQ_AFTER_RESET);
+    CHECK(i2chid_lookup_quirks(0x0488, 0xd0c1) == I2C_HID_QUIRK_NO_IRQ_AFTER_RESET);
+    CHECK(i2chid_lookup_quirks(0x36b6, 0xc001) == I2C_HID_QUIRK_NO_IRQ_AFTER_RESET);
+    CHECK(i2chid_lookup_quirks(0x6243, 0x0001) == I2C_HID_QUIRK_RE_POWER_ON);
+    CHECK(i2chid_lookup_quirks(0x04f3, 0x1234) == I2C_HID_QUIRK_NO_WAKEUP_AFTER_RESET);
     CHECK(i2chid_lookup_quirks(0x0911, 0x5289) == 0);
     CHECK(i2chid_lookup_quirks(0x2386, 0x3118) == I2C_HID_QUIRK_NO_IRQ_AFTER_RESET);
     CHECK(i2chid_lookup_quirks(0x044E, 0x1234) == I2C_HID_QUIRK_RESET_ON_RESUME);
@@ -39,7 +46,7 @@ static void test_reset_acknowledged(void) {
     i2chid_start_interrupt(&e.c);
     CHECK(count_ev(&e.f, 'E') == 1);
     CHECK(i2chid_reset(&e.c) == 0);
-    CHECK(count_ev(&e.f, 'W') == 2);              /* SET_POWER on, RESET */
+    CHECK(count_ev(&e.f, 'W') == 3);              /* SET_POWER on, RESET, SET_POWER on (Linux sends it after the reset) */
     CHECK(!e.c.reset_pending && !e.c.reset_in_progress && e.c.ready_for_input);
     CHECK(e.c.interrupt_seen);
     CHECK(count_ev(&e.f, 'D') == 0);              /* the empty ack is not a report */
@@ -120,6 +127,42 @@ static void test_reset_failures(void) {
     e.f.ack_mode = 1;
     CHECK(i2chid_reset(&e.c) == 0);
     CHECK(e.f.sleeps == 0 && !hf_logged(&e.f, "Timeout"));
+    done(&e);
+}
+
+static void test_reset_no_wakeup_quirk(void) {
+    env e; setup(&e, 1, 64);
+    e.c.quirks = I2C_HID_QUIRK_NO_WAKEUP_AFTER_RESET;
+    i2chid_start_interrupt(&e.c);
+    CHECK(i2chid_reset(&e.c) == 0);
+    CHECK(count_ev(&e.f, 'W') == 2);              /* SET_POWER on, RESET: nothing after it */
+    done(&e);
+}
+
+static void test_input_bad_size(void) {
+    env e; setup(&e, 1, 16);
+    e.c.quirks = I2C_HID_QUIRK_BAD_INPUT_SIZE;
+    i2chid_start_interrupt(&e.c);
+    const uint8_t p[3] = {1, 2, 3};
+    /* a right length is delivered as it is */
+    hf_queue_payload(&e.f, p, 3);
+    i2chid_interrupt_occurred(&e.c);
+    CHECK(e.f.delivered == 1);
+    /* too long for the buffer: the whole read is taken (16 bytes, 14 of them payload) */
+    uint8_t big[20] = {0};
+    hf_queue_payload(&e.f, big, 20);
+    i2chid_interrupt_occurred(&e.c);
+    CHECK(e.f.delivered == 2);
+    /* a length below the 2-byte header is taken the same way */
+    const uint8_t tiny[2] = {1, 0};
+    hf_queue_report(&e.f, tiny, 2);
+    i2chid_interrupt_occurred(&e.c);
+    CHECK(e.f.delivered == 3);
+    /* the empty report is still no report */
+    const uint8_t none[2] = {0, 0};
+    hf_queue_report(&e.f, none, 2);
+    i2chid_interrupt_occurred(&e.c);
+    CHECK(e.f.delivered == 3);
     done(&e);
 }
 
@@ -247,7 +290,7 @@ static void test_power(void) {
     uint64_t before = e.f.now;
     CHECK(i2chid_set_power_state(&e.c, 1) == 0);
     CHECK(e.f.now - before >= 1500000000ull && e.c.awake && e.c.ready_for_input);
-    CHECK(count_ev(&e.f, 'W') == 2);                                          /* SET_POWER on and RESET */
+    CHECK(count_ev(&e.f, 'W') == 3);                                          /* SET_POWER on, RESET, SET_POWER on */
     CHECK(count_ev(&e.f, 'E') == 1);                                          /* interrupt armed before the reset */
     done(&e);
 
@@ -278,6 +321,8 @@ static void test_teardown(void) {
 
 int main(void) {
     test_quirks();
+    test_reset_no_wakeup_quirk();
+    test_input_bad_size();
     test_reset_acknowledged();
     test_reset_timeout_continues();
     test_reset_failures();

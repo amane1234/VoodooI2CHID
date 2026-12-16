@@ -8,6 +8,7 @@
 
 #include <IOKit/hid/IOHIDDevice.h>
 #include <kern/locks.h>
+#include <pexpert/pexpert.h>
 #include "VoodooI2CHIDDevice.hpp"
 #include "VoodooI2CHIDCore.h"
 #include "../../../VoodooI2C/VoodooI2C/VoodooI2CDevice/VoodooI2CDeviceNub.hpp"
@@ -296,6 +297,7 @@ VoodooI2CHIDDevice* VoodooI2CHIDDevice::probe(IOService* provider, SInt32* score
     // Sometimes an I2C HID will have power state methods, lets turn it on in case
 
     acpi_device->evaluateObject("_PS0");
+    restoreInterruptRoute();
 
     api = OSDynamicCast(VoodooI2CDeviceNub, provider);
     //api->retain();
@@ -434,11 +436,38 @@ IOReturn VoodooI2CHIDDevice::setPowerState(unsigned long whichState, IOService* 
     return kIOPMAckImplied;
 }
 
+void VoodooI2CHIDDevice::restoreInterruptRoute() {
+    int arg[16];
+    if (!acpi_device || !PE_parse_boot_argn("-vi2c-restore-irq-route", &arg, sizeof(arg)))
+        return;
+
+    // Never fail the probe or the wake because of this workaround
+    OSObject* pad = nullptr;
+    OSNumber* pad_number = nullptr;
+    if (acpi_device->evaluateObject("\\GPLI", &pad) != kIOReturnSuccess || !(pad_number = OSDynamicCast(OSNumber, pad))) {
+        OSSafeReleaseNULL(pad);
+        return;
+    }
+
+    OSNumber* args[2] = {OSNumber::withNumber(pad_number->unsigned64BitValue(), 64), OSNumber::withNumber(1ULL, 64)};
+    if (args[0] && args[1]) {
+        if (acpi_device->evaluateObject("\\_SB.SGRA", nullptr, reinterpret_cast<OSObject**>(args), 2) != kIOReturnSuccess)
+            IOLog("%s::%s Failed to restore the interrupt routing\n", getName(), name);
+        else
+            IOLog("%s::%s Restored the interrupt routing of pad 0x%llx\n", getName(), name, pad_number->unsigned64BitValue());
+    }
+    OSSafeReleaseNULL(args[0]);
+    OSSafeReleaseNULL(args[1]);
+    OSSafeReleaseNULL(pad);
+}
+
 IOReturn VoodooI2CHIDDevice::setPowerStateGated(unsigned long whichState) {
     // Power the device on through ACPI before the HID SET_POWER on wake (upstream VoodooI2CHID
     // wake-ps0 branch). Harmless if the device has no _PS0, as in probe().
-    if (whichState != 0 && !core.awake && acpi_device)
+    if (whichState != 0 && !core.awake && acpi_device) {
         acpi_device->evaluateObject("_PS0");
+        restoreInterruptRoute();
+    }
     return toIOReturn(i2chid_set_power_state(&core, whichState));
 }
 
@@ -519,6 +548,11 @@ bool VoodooI2CHIDDevice::handleStart(IOService* provider) {
     PMinit();
     api->joinPMtree(this);
     registerPowerDriver(this, VoodooI2CIOPMPowerStates, kVoodooI2CIOPMNumberPowerStates);
+
+    // Linux I2C_HID_QUIRK_RE_POWER_ON: at least some QTEC devices send garbage without another power on
+    // after the initialisation
+    if (core.quirks & I2C_HID_QUIRK_RE_POWER_ON)
+        (void) i2chid_set_power(&core, true);
 
     // Give the reset a bit of time so that IOHIDDevice doesnt happen to start requesting the report
     // descriptor before the driver is ready

@@ -50,3 +50,10 @@ libFuzzer needs clang with its runtime: on Linux `clang` and `libclang-rt-dev` (
 `VoodooI2CHIDCoreRust/` is `VoodooI2CHIDCore.c` ported to Rust with the same C ABI; the kext links it. `make -C Tests test-rust` runs `HIDCoreTests.c`, `HIDDiff.cpp` and the `fuzz_core` replay against the Rust object instead of the C file, so the C file remains the reference. It needs a Rust toolchain.
 
 The GitHub Actions workflow `.github/workflows/tests.yml` runs both on every push.
+
+## Where the C and Rust cores deliberately differ from the original C++
+
+`HIDReference.hpp` is the original driver code. The differential test (`hid_diff`) requires identical behaviour except for these changes, which the reference carries too (marked `DEVIATION`):
+
+- **Quirks of Linux i2c-hid.** `BAD_INPUT_SIZE` (a length field below 2 or above the buffer makes the core take the whole read, as Linux does), `NO_WAKEUP_AFTER_RESET` and `RE_POWER_ON` (the latter is applied by `VoodooI2CHIDDevice.cpp`, not by the core), and the table entries that go with them.
+- **SET_POWER(ON) after the RESET** (Linux `i2c_hid_finish_hwreset()`), unless the device has `NO_WAKEUP_AFTER_RESET`.

@@ -17,12 +17,21 @@ static const struct {
     uint16_t product;
     uint32_t quirks;
 } i2c_hid_quirks[] = {
-    { 0x0911, 0x5288, I2C_HID_QUIRK_NO_IRQ_AFTER_RESET },              /* Hantick 5288 */
+    { 0x0911, 0x5288, I2C_HID_QUIRK_NO_IRQ_AFTER_RESET | I2C_HID_QUIRK_BAD_INPUT_SIZE }, /* Hantick 5288 */
+    { 0x103c, 0x184f, I2C_HID_QUIRK_NO_IRQ_AFTER_RESET },              /* ITE, Voyo WinPad A15 */
+    { 0x048d, 0x83db, I2C_HID_QUIRK_NO_IRQ_AFTER_RESET },              /* ITE, Lenovo Yoga Slim 7x Gen 11 keyboard */
+    { 0x048d, 0x837a, I2C_HID_QUIRK_BAD_INPUT_SIZE },                  /* ITE, Lenovo Legion Y720 */
     { 0x2386, 0x3118, I2C_HID_QUIRK_NO_IRQ_AFTER_RESET },              /* Raydium 3118 */
     { 0x044E, HID_ANY_ID, I2C_HID_QUIRK_RESET_ON_RESUME },             /* Alps JP */
     { 0x06cb, 0x7a13, I2C_HID_QUIRK_RESET_ON_RESUME },                 /* Synaptics SYNA2393 */
     /* Same VID/PID-specific power workarounds as Linux i2c-hid. */
     { 0x0488, 0x1063, I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND },             /* Cirque */
+    { 0x0488, 0xd0c1, I2C_HID_QUIRK_NO_IRQ_AFTER_RESET },              /* Cirque */
+    /* At least some QTEC devices send garbage without another power on after the start */
+    { 0x6243, HID_ANY_ID, I2C_HID_QUIRK_RE_POWER_ON },                 /* QTEC */
+    /* Sending the wakeup after reset breaks ELAN touchscreen controllers */
+    { 0x04f3, HID_ANY_ID, I2C_HID_QUIRK_NO_WAKEUP_AFTER_RESET },       /* ELAN */
+    { 0x36b6, 0xc001, I2C_HID_QUIRK_NO_IRQ_AFTER_RESET },              /* BLTP7853 */
     { 0x27c6, 0x0d42, I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME },      /* Goodix */
     { 0, 0, 0 }
 };
@@ -131,12 +140,17 @@ static void get_input_report(i2chid_core* core) {
         return;
 
     const uint8_t* report = OPS->input_bytes(CTX);
-    const uint16_t length = i2chid_le16(report);
+    uint16_t length = i2chid_le16(report);
     if (!length && core->reset_pending) {
         core->reset_pending = false;
         OPS->gate_wakeup(CTX, &core->reset_pending);
     }
-    if (!core->ready_for_input || !i2chid_valid_input_length(length, core->input_capacity))
+    if (!core->ready_for_input)
+        return;
+    /* Linux I2C_HID_QUIRK_BAD_INPUT_SIZE: the device's length field is wrong, take the whole read */
+    if ((core->quirks & I2C_HID_QUIRK_BAD_INPUT_SIZE) && length && (length > core->input_capacity || length < 2))
+        length = core->input_capacity;
+    if (!i2chid_valid_input_length(length, core->input_capacity))
         return;
 
     const uint8_t* previous = OPS->previous_bytes(CTX);
@@ -237,6 +251,10 @@ int i2chid_reset(i2chid_core* core) {
             }
         }
     }
+
+    /* Linux i2c_hid_finish_hwreset(): SET_POWER(ON) after the reset, except for devices it breaks */
+    if (ret == I2CHID_OK && !(core->quirks & I2C_HID_QUIRK_NO_WAKEUP_AFTER_RESET))
+        ret = i2chid_set_power(core, true);
 
 done:
     core->reset_pending = false;

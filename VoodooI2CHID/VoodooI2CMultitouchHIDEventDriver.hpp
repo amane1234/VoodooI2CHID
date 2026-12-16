@@ -301,6 +301,19 @@ class EXPORT VoodooI2CMultitouchHIDEventDriver : public IOHIDEventService {
     
     IOWorkLoop* work_loop;
     IOCommandGate* command_gate;
+
+    /* Sticky fingers (Linux hid-multitouch MT_QUIRK_STICKY_FINGERS): a device that loses a finger-up report
+     * would leave the contact down for ever. Every report that leaves a finger down arms this timer; if no
+     * report arrives for kStickyFingerTimeoutMs, all contacts are released. -vi2c-no-sticky-release turns it off.
+     */
+    static constexpr UInt32 kStickyFingerTimeoutMs = 100;
+    IOTimerEventSource* sticky_timer = nullptr;
+
+    /* Arms the sticky fingers timer if a finger is down, cancels it if not */
+    void updateStickyTimer();
+
+    /* The timer fired: no report for kStickyFingerTimeoutMs while a finger was down */
+    void releaseStickyFingers(IOTimerEventSource* sender);
     
     OSSet* attached_hid_pointer_devices;
     

@@ -210,6 +210,13 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
 
     void lookupQuirks();
 
+    /* Linux i2c-hid-acpi i2c_hid_acpi_restore_irq_route(): some firmware's _PS0/_ON clears the routing of the
+     * interrupt pad to the IO-APIC. Calls the firmware's own helper \_SB.SGRA(\GPLI, 1) to put it back. Only with
+     * the boot argument -vi2c-restore-irq-route: the names are those of the HP OmniBook X Flip 14/16 firmware, and
+     * on any other machine \GPLI may mean something else
+     */
+    void restoreInterruptRoute();
+
  private:
     IOACPIPlatformDevice* acpi_device;
     VoodooI2CDeviceNub* api;

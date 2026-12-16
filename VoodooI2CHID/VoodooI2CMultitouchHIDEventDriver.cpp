@@ -14,6 +14,8 @@
 #include <IOKit/usb/USBSpec.h>
 #include <IOKit/bluetooth/BluetoothAssignedNumbers.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOTimerEventSource.h>
+#include <pexpert/pexpert.h>
 
 #define GetReportType(type) \
     ((type <= kIOHIDElementTypeInput_ScanCodes) ? kIOHIDReportTypeInput : \
@@ -114,7 +116,62 @@ void VoodooI2CMultitouchHIDEventDriver::handleInterruptReport(AbsoluteTime times
 
         digitiser.report_count = 1;
         digitiser.current_report = 1;
+
+        updateStickyTimer();
     }
+}
+
+void VoodooI2CMultitouchHIDEventDriver::updateStickyTimer() {
+    if (!sticky_timer || !digitiser.transducers)
+        return;
+
+    bool finger_down = false;
+    for (UInt32 i = 0; i < digitiser.transducers->getCount(); i++) {
+        VoodooI2CDigitiserTransducer* transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, digitiser.transducers->getObject(i));
+
+        if (transducer && transducer->type == kDigitiserTransducerFinger && transducer->is_valid && transducer->tip_switch.value()) {
+            finger_down = true;
+            break;
+        }
+    }
+
+    if (finger_down)
+        sticky_timer->setTimeoutMS(kStickyFingerTimeoutMs);
+    else
+        sticky_timer->cancelTimeout();
+}
+
+void VoodooI2CMultitouchHIDEventDriver::releaseStickyFingers(IOTimerEventSource* sender) {
+    if (!digitiser.transducers)
+        return;
+
+    AbsoluteTime timestamp;
+    clock_get_uptime(&timestamp);
+
+    bool released = false;
+    for (UInt32 i = 0; i < digitiser.transducers->getCount(); i++) {
+        VoodooI2CDigitiserTransducer* transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, digitiser.transducers->getObject(i));
+
+        if (transducer && transducer->type == kDigitiserTransducerFinger && transducer->tip_switch.value()) {
+            transducer->tip_switch.update(0, timestamp);
+            released = true;
+        }
+    }
+
+    if (!released)
+        return;
+
+    IOLog("%s::%s No report for %u ms with a finger down, releasing the contacts\n", getName(), name, kStickyFingerTimeoutMs);
+
+    VoodooI2CMultitouchEvent event;
+    event.contact_count = 0;
+    event.external_buttons = digitiser.external_buttons.value();
+    event.transducers = digitiser.transducers;
+
+    forwardReport(event, timestamp);
+
+    digitiser.report_count = 1;
+    digitiser.current_report = 1;
 }
 
 void VoodooI2CMultitouchHIDEventDriver::handleDigitizerReport(AbsoluteTime timestamp, UInt32 report_id) {
@@ -491,6 +548,14 @@ void VoodooI2CMultitouchHIDEventDriver::handleStop(IOService* provider) {
         multitouch_interface->stop(this);
         multitouch_interface->detach(this);
         OSSafeReleaseNULL(multitouch_interface);
+    }
+
+    if (sticky_timer) {
+        sticky_timer->cancelTimeout();
+        if (work_loop)
+            work_loop->removeEventSource(sticky_timer);
+
+        OSSafeReleaseNULL(sticky_timer);
     }
 
     if (command_gate) {
@@ -893,6 +958,17 @@ bool VoodooI2CMultitouchHIDEventDriver::start(IOService* provider) {
     if (work_loop->addEventSource(command_gate) != kIOReturnSuccess) {
         IOLog("%s::%s Could not add command gate to the work loop\n", getName(), name);
         return fail();
+    }
+
+    int no_sticky[16];
+    if (!PE_parse_boot_argn("-vi2c-no-sticky-release", &no_sticky, sizeof(no_sticky))) {
+        sticky_timer = IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &VoodooI2CMultitouchHIDEventDriver::releaseStickyFingers));
+
+        // Without the timer the driver works as it always did
+        if (sticky_timer && work_loop->addEventSource(sticky_timer) != kIOReturnSuccess) {
+            IOLog("%s::%s Could not add the sticky fingers timer to the work loop\n", getName(), name);
+            OSSafeReleaseNULL(sticky_timer);
+        }
     }
 
     attached_hid_pointer_devices = OSSet::withCapacity(1);

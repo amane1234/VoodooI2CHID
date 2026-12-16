@@ -115,6 +115,8 @@ struct RefApi {
 #undef I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND
 #undef I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME
 #define I2C_HID_QUIRK_NO_IRQ_AFTER_RESET    BIT(1)
+// DEVIATION from the original: I2C_HID_QUIRK_BAD_INPUT_SIZE, _NO_WAKEUP_AFTER_RESET and _RE_POWER_ON come from
+// VoodooI2CHIDCore.h, with the same values as Linux i2c-hid quirks of that name
 #define I2C_HID_QUIRK_RESET_ON_RESUME       BIT(5)
 #define I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND  BIT(6)
 #define I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME BIT(7)
@@ -142,7 +144,10 @@ static const struct i2c_hid_quirks {
     UInt32 quirks;
 } i2c_hid_quirks[] = {
     { I2C_VENDOR_ID_HANTICK, I2C_PRODUCT_ID_HANTICK_5288,
-        I2C_HID_QUIRK_NO_IRQ_AFTER_RESET },
+        I2C_HID_QUIRK_NO_IRQ_AFTER_RESET | I2C_HID_QUIRK_BAD_INPUT_SIZE },
+    { 0x103c, 0x184f, I2C_HID_QUIRK_NO_IRQ_AFTER_RESET },
+    { 0x048d, 0x83db, I2C_HID_QUIRK_NO_IRQ_AFTER_RESET },
+    { 0x048d, 0x837a, I2C_HID_QUIRK_BAD_INPUT_SIZE },
     { I2C_VENDOR_ID_RAYDIUM, I2C_PRODUCT_ID_RAYDIUM_3118,
         I2C_HID_QUIRK_NO_IRQ_AFTER_RESET },
     { USB_VENDOR_ID_ALPS_JP, HID_ANY_ID,
@@ -151,6 +156,10 @@ static const struct i2c_hid_quirks {
         I2C_HID_QUIRK_RESET_ON_RESUME },
     // Same VID/PID-specific power workarounds as Linux i2c-hid.
     { 0x0488, 0x1063, I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND }, // Cirque
+    { 0x0488, 0xd0c1, I2C_HID_QUIRK_NO_IRQ_AFTER_RESET },
+    { 0x6243, HID_ANY_ID, I2C_HID_QUIRK_RE_POWER_ON },
+    { 0x04f3, HID_ANY_ID, I2C_HID_QUIRK_NO_WAKEUP_AFTER_RESET },
+    { 0x36b6, 0xc001, I2C_HID_QUIRK_NO_IRQ_AFTER_RESET },
     { 0x27c6, 0x0d42, I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME }, // Goodix
     { 0, 0, 0 }
 };
@@ -225,12 +234,17 @@ void RefHID::getInputReport() {
     if (read_result != kIOReturnSuccess || generation != input_generation)
         return;
 
-    const UInt16 length = i2chid::le16(report);
+    UInt16 length = i2chid::le16(report);
     if (!length && reset_pending) {
         reset_pending = false;
         command_gate->commandWakeup(&reset_pending);
     }
-    if (!ready_for_input || !i2chid::validInputLength(length, input_capacity))
+    if (!ready_for_input)
+        return;
+    // DEVIATION from the original: Linux I2C_HID_QUIRK_BAD_INPUT_SIZE
+    if ((quirks & I2C_HID_QUIRK_BAD_INPUT_SIZE) && length && (length > input_capacity || length < 2))
+        length = input_capacity;
+    if (!i2chid::validInputLength(length, input_capacity))
         return;
 
     if (previous_input && (length != previous_length || memcmp(previous_input->getBytesNoCopy(), report, length))) {
@@ -306,6 +320,10 @@ IOReturn RefHID::resetHIDDeviceGated() {
             }
         }
     }
+
+    // DEVIATION from the original: Linux i2c_hid_finish_hwreset() sends SET_POWER(ON) after the reset
+    if (ret == kIOReturnSuccess && !(quirks & I2C_HID_QUIRK_NO_WAKEUP_AFTER_RESET))
+        ret = setHIDPowerState(kVoodooI2CStateOn);
 
 done:
     reset_pending = false;

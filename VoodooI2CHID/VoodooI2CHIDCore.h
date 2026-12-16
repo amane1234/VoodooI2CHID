@@ -29,9 +29,12 @@ extern "C" {
 #define I2C_HID_PWR_SLEEP 0x01
 
 #define I2C_HID_QUIRK_NO_IRQ_AFTER_RESET        (1u << 1)
+#define I2C_HID_QUIRK_BAD_INPUT_SIZE            (1u << 3)  /* the report length field is wrong: take the whole read */
+#define I2C_HID_QUIRK_NO_WAKEUP_AFTER_RESET     (1u << 4)  /* no SET_POWER(ON) after RESET (Linux sends it) */
 #define I2C_HID_QUIRK_RESET_ON_RESUME           (1u << 5)
 #define I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND       (1u << 6)
 #define I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME (1u << 7)
+#define I2C_HID_QUIRK_RE_POWER_ON               (1u << 8)  /* SET_POWER(ON) once more after the device is started */
 
 /* Quirks for a vendor and product ID, from the table of devices that need a workaround */
 uint32_t i2chid_lookup_quirks(uint16_t vendor, uint16_t product);

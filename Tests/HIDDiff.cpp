@@ -39,9 +39,9 @@ static void scenario(uint64_t seed) {
     uint16_t capacity = (uint16_t) (rng.chance(10) ? 2 + rng.below(6) : 8 + rng.below(120));
     fr.capacity = fc.capacity = capacity;
 
-    static const uint16_t vendors[] = {0x0911, 0x2386, 0x044E, 0x06cb, 0x0488, 0x27c6, 0x1234};
-    static const uint16_t products[] = {0x5288, 0x3118, 0x0001, 0x7a13, 0x1063, 0x0d42, 0x0002};
-    unsigned vi = rng.below(7);
+    static const uint16_t vendors[] = {0x0911, 0x2386, 0x044E, 0x06cb, 0x0488, 0x27c6, 0x1234, 0x04f3, 0x048d, 0x6243, 0x0488};
+    static const uint16_t products[] = {0x5288, 0x3118, 0x0001, 0x7a13, 0x1063, 0x0d42, 0x0002, 0x0003, 0x837a, 0x0004, 0xd0c1};
+    unsigned vi = rng.below(11);
     uint16_t vendor = vendors[vi], product = rng.chance(70) ? products[vi] : (uint16_t) rng.next();
     unsigned mode = rng.below(4);   // 0 simulator, 1 interrupt source, 2 source + fallback timer, 3 neither
 

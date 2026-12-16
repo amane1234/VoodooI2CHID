@@ -22,9 +22,12 @@ pub const I2C_HID_PWR_ON: u8 = 0x00;
 pub const I2C_HID_PWR_SLEEP: u8 = 0x01;
 
 pub const I2C_HID_QUIRK_NO_IRQ_AFTER_RESET: u32 = 1 << 1;
+pub const I2C_HID_QUIRK_BAD_INPUT_SIZE: u32 = 1 << 3;
+pub const I2C_HID_QUIRK_NO_WAKEUP_AFTER_RESET: u32 = 1 << 4;
 pub const I2C_HID_QUIRK_RESET_ON_RESUME: u32 = 1 << 5;
 pub const I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND: u32 = 1 << 6;
 pub const I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME: u32 = 1 << 7;
+pub const I2C_HID_QUIRK_RE_POWER_ON: u32 = 1 << 8;
 
 pub const I2CHID_OK: c_int = 0;
 pub const I2CHID_BUSY: c_int = 0x10001;
@@ -168,13 +171,22 @@ struct Quirk {
     quirks: u32,
 }
 
-static I2C_HID_QUIRKS: [Quirk; 6] = [
-    Quirk { vendor: 0x0911, product: 0x5288, quirks: I2C_HID_QUIRK_NO_IRQ_AFTER_RESET }, // Hantick 5288
+static I2C_HID_QUIRKS: [Quirk; 13] = [
+    Quirk { vendor: 0x0911, product: 0x5288, quirks: I2C_HID_QUIRK_NO_IRQ_AFTER_RESET | I2C_HID_QUIRK_BAD_INPUT_SIZE }, // Hantick 5288
+    Quirk { vendor: 0x103c, product: 0x184f, quirks: I2C_HID_QUIRK_NO_IRQ_AFTER_RESET }, // ITE, Voyo WinPad A15
+    Quirk { vendor: 0x048d, product: 0x83db, quirks: I2C_HID_QUIRK_NO_IRQ_AFTER_RESET }, // ITE, Lenovo Yoga Slim 7x Gen 11 keyboard
+    Quirk { vendor: 0x048d, product: 0x837a, quirks: I2C_HID_QUIRK_BAD_INPUT_SIZE }, // ITE, Lenovo Legion Y720
     Quirk { vendor: 0x2386, product: 0x3118, quirks: I2C_HID_QUIRK_NO_IRQ_AFTER_RESET }, // Raydium 3118
     Quirk { vendor: 0x044E, product: HID_ANY_ID, quirks: I2C_HID_QUIRK_RESET_ON_RESUME }, // Alps JP
     Quirk { vendor: 0x06cb, product: 0x7a13, quirks: I2C_HID_QUIRK_RESET_ON_RESUME }, // Synaptics SYNA2393
     // Same VID/PID-specific power workarounds as Linux i2c-hid.
     Quirk { vendor: 0x0488, product: 0x1063, quirks: I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND }, // Cirque
+    Quirk { vendor: 0x0488, product: 0xd0c1, quirks: I2C_HID_QUIRK_NO_IRQ_AFTER_RESET }, // Cirque
+    // At least some QTEC devices send garbage without another power on after the start
+    Quirk { vendor: 0x6243, product: HID_ANY_ID, quirks: I2C_HID_QUIRK_RE_POWER_ON }, // QTEC
+    // Sending the wakeup after reset breaks ELAN touchscreen controllers
+    Quirk { vendor: 0x04f3, product: HID_ANY_ID, quirks: I2C_HID_QUIRK_NO_WAKEUP_AFTER_RESET }, // ELAN
+    Quirk { vendor: 0x36b6, product: 0xc001, quirks: I2C_HID_QUIRK_NO_IRQ_AFTER_RESET }, // BLTP7853
     Quirk { vendor: 0x27c6, product: 0x0d42, quirks: I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME }, // Goodix
 ];
 
@@ -337,12 +349,19 @@ unsafe fn get_input_report(core: *mut i2chid_core) {
     }
 
     let report = op!(core, input_bytes);
-    let length = le16(report);
+    let mut length = le16(report);
     if length == 0 && flag!(core, reset_pending) {
         set!(core, reset_pending, 0);
         op!(core, gate_wakeup, addr_of!((*core).reset_pending) as *const c_void);
     }
-    if !flag!(core, ready_for_input) || !valid_input_length(length, (*core).input_capacity) {
+    if !flag!(core, ready_for_input) {
+        return;
+    }
+    // Linux I2C_HID_QUIRK_BAD_INPUT_SIZE: the device's length field is wrong, take the whole read
+    if (*core).quirks & I2C_HID_QUIRK_BAD_INPUT_SIZE != 0 && length != 0 && (length > (*core).input_capacity || length < 2) {
+        length = (*core).input_capacity;
+    }
+    if !valid_input_length(length, (*core).input_capacity) {
         return;
     }
 
@@ -466,6 +485,11 @@ pub unsafe extern "C" fn i2chid_reset(core: *mut i2chid_core) -> c_int {
                 }
             }
         }
+    }
+
+    // Linux i2c_hid_finish_hwreset(): SET_POWER(ON) after the reset, except for devices it breaks
+    if ret == I2CHID_OK && (*core).quirks & I2C_HID_QUIRK_NO_WAKEUP_AFTER_RESET == 0 {
+        ret = i2chid_set_power(core, true);
     }
 
     set!(core, reset_pending, 0);
