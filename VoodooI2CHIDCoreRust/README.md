@@ -6,6 +6,8 @@
 
 **Re-entrancy.** The ops `read_input` and `gate_sleep` may open the device's work loop gate, so other entry points run on the same core while one is waiting. No Rust reference to the core is ever created: all access goes through the raw pointer, as in C. The event a gate sleep waits on is the address of the `reset_pending` / `reset_in_progress` field, as in C.
 
+**Where the unsafe code is.** The crate denies `unsafe_op_in_unsafe_fn`. All access to the core, its ops and the report buffers is in the private `access` module of `src/lib.rs`: `CoreRef` (one read or write per field, ops called through it) and `Report` can only be made from pointers that C passed in, and their methods are safe. The `i2chid_*` entry points turn the pointer into a `CoreRef` and call the life cycle code, which is safe. In `src/mt.rs` the arithmetic is safe functions; the entry points only write their results through the out pointers.
+
 ## Multitouch core (`src/mt.rs`)
 
 The numbers of `VoodooI2CMultitouchHIDEventDriver` that come from the device's HID descriptor and reports, as pure functions with the C ABI of `VoodooI2CHID/VoodooI2CHIDMultitouchCore.h`: the physical size of an axis with its unit exponent, the calibration range, the 8-bit report plan (how many reports one frame is spread over) and its step, the wrapper index and the button bit arithmetic. The driver keeps the IOKit side (`IOHIDElement`, `OSArray`). `Tests/MtReference.hpp` holds the original code and `Tests/MtDiff.cpp` compares the two.

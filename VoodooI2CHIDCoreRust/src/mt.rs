@@ -47,12 +47,37 @@ pub extern "C" fn i2chid_mt_physical_max(physical_max: u32, unit_exponent: u32, 
     scientific_pow10(physical_max, exponent)
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn i2chid_mt_calibrate_range(min: i32, max: i32, removal_percentage: i32, out_min: *mut i32, out_max: *mut i32) {
+/// The calibrated (min, max): `removal_percentage / 2` percent of the range is cut from each end
+fn calibrate_range(min: i32, max: i32, removal_percentage: i32) -> (i32, i32) {
     // The logical range is signed and (range * percentage) can exceed 32 bits
     let diff = ((max as i64 - min as i64).wrapping_mul(removal_percentage as i64) / 200) as i32;
-    *out_min = min.wrapping_add(diff);
-    *out_max = max.wrapping_sub(diff);
+    (min.wrapping_add(diff), max.wrapping_sub(diff))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn i2chid_mt_calibrate_range(min: i32, max: i32, removal_percentage: i32, out_min: *mut i32, out_max: *mut i32) {
+    let (lo, hi) = calibrate_range(min, max, removal_percentage);
+    // SAFETY: the caller passes two writable i32
+    unsafe {
+        *out_min = lo;
+        *out_max = hi;
+    }
+}
+
+/// (current contact count, report count), or None without contacts
+fn report_plan(contact_count: u32, finger_count: u8) -> Option<(u8, u8)> {
+    if contact_count == 0 {
+        return None;
+    }
+    let current = contact_count as u8;
+    let reports = if finger_count != 0 {
+        // Round up the result of division by finger_count
+        ((current as u32 + finger_count as u32 - 1) / finger_count as u32) as u8
+    } else {
+        // Stylus-only digitiser: there are no finger collections to spread the contacts over
+        1
+    };
+    Some((current, reports))
 }
 
 #[no_mangle]
@@ -62,28 +87,30 @@ pub unsafe extern "C" fn i2chid_mt_report_plan(
     current_contact_count: *mut u8,
     report_count: *mut u8,
 ) -> bool {
-    if contact_count == 0 {
+    let Some((current, reports)) = report_plan(contact_count, finger_count) else {
         return false;
-    }
-    let current = contact_count as u8;
-    *current_contact_count = current;
-    *report_count = if finger_count != 0 {
-        // Round up the result of division by finger_count
-        ((current as u32 + finger_count as u32 - 1) / finger_count as u32) as u8
-    } else {
-        // Stylus-only digitiser: there are no finger collections to spread the contacts over
-        1
     };
+    // SAFETY: the caller passes two writable bytes
+    unsafe {
+        *current_contact_count = current;
+        *report_count = reports;
+    }
     true
+}
+
+/// True when the frame is complete; otherwise moves to the next report
+fn report_step(current_report: &mut u8, report_count: u8) -> bool {
+    if *current_report == report_count {
+        return true;
+    }
+    *current_report = current_report.wrapping_add(1);
+    false
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn i2chid_mt_report_step(current_report: *mut u8, report_count: u8) -> bool {
-    if *current_report == report_count {
-        return true;
-    }
-    *current_report = (*current_report).wrapping_add(1);
-    false
+    // SAFETY: the caller passes a readable and writable byte
+    report_step(unsafe { &mut *current_report }, report_count)
 }
 
 #[no_mangle]
@@ -95,20 +122,29 @@ pub extern "C" fn i2chid_mt_wrapper_index(first_identifier: u8, finger_count: u8
     ((first_identifier as u32 + finger_count as u32) / finger_count as u32 - 1) as u8
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn i2chid_mt_button_target(usage: u32, bit: *mut u32) -> c_int {
+/// Where a Button page usage goes, with its bit for a physical or external button
+fn button_target(usage: u32) -> (c_int, Option<u32>) {
     if usage == 1 {
         // Button 1 is the button integrated with the digitizer (the clickpad itself)
-        *bit = 0;
-        I2CHID_MT_BUTTON_PHYSICAL
+        (I2CHID_MT_BUTTON_PHYSICAL, Some(0))
     } else if usage == 2 || usage == 3 {
         // Button 2/3 are external buttons, shifted down by one so the value can be sent through the
         // trackpoint device as plain mouse buttons
-        *bit = usage - 2;
-        I2CHID_MT_BUTTON_EXTERNAL
+        (I2CHID_MT_BUTTON_EXTERNAL, Some(usage - 2))
     } else {
-        I2CHID_MT_BUTTON_NONE
+        (I2CHID_MT_BUTTON_NONE, None)
     }
+}
+
+/// `*bit` is written only for a physical or external button
+#[no_mangle]
+pub unsafe extern "C" fn i2chid_mt_button_target(usage: u32, bit: *mut u32) -> c_int {
+    let (target, value) = button_target(usage);
+    if let Some(value) = value {
+        // SAFETY: the caller passes a writable u32
+        unsafe { *bit = value };
+    }
+    target
 }
 
 #[no_mangle]

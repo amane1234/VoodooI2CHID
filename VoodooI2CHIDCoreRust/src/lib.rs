@@ -12,6 +12,7 @@
 //! a read or write through the raw pointer, as in C. The C `bool` fields are bytes here, read as `!= 0`.
 #![cfg_attr(not(test), no_std)]
 #![allow(non_camel_case_types, clippy::missing_safety_doc)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod mt;
 
@@ -135,35 +136,214 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     trap()
 }
 
-/// Calls ops->name(ctx, args...) of the core. Only raw reads of the core.
-macro_rules! op {
-    ($core:expr, $name:ident $(, $arg:expr)*) => {{
-        let ops = (*$core).ops;
-        match (*ops).$name {
-            Some(f) => f((*$core).ctx $(, $arg)*),
-            None => missing_op(),
+// ---- the only place that touches the C memory ----
+
+/// Access to the C side of the core: the `i2chid_core` fields, its ops and the input report buffers.
+///
+/// Everything unsafe in the life cycle code is in this module. Each field access is one read or write through the
+/// raw pointer, as in C, and no Rust reference to the core is created, because the ops can re-enter other entry
+/// points on the same core (see the crate documentation). The handles can only be made from pointers that come
+/// from C, so their safe methods rely on the contract of `CoreRef::new`.
+mod access {
+    use super::*;
+    use core::mem::offset_of;
+
+    #[derive(Clone, Copy)]
+    pub(super) struct CoreRef(*mut i2chid_core);
+
+    /// An input report buffer handed out by the shim (`input_bytes`, `previous_bytes`)
+    #[derive(Clone, Copy)]
+    pub(super) struct Report(*const u8);
+
+    /// The two fields whose addresses are the gate sleep events, as in C
+    #[derive(Clone, Copy)]
+    pub(super) enum Event {
+        ResetPending,
+        ResetInProgress,
+    }
+
+    /// ops->name(ctx, args...), trapping on a missing op as the NULL call of the C code would fault
+    macro_rules! call {
+        ($core:expr, $name:ident $(, $arg:expr)*) => {{
+            let core = $core.0;
+            // SAFETY: CoreRef::new; the arguments are plain values or pointers that are valid for the call
+            unsafe {
+                match (*(*core).ops).$name {
+                    Some(f) => f((*core).ctx $(, $arg)*),
+                    None => missing_op(),
+                }
+            }
+        }};
+    }
+
+    impl CoreRef {
+        /// # Safety
+        /// `core` points to an `i2chid_core` whose `ops` points to a valid `i2chid_ops`, and stays valid for the
+        /// call; the shim's buffers follow VoodooI2CHIDCore.h (`input_bytes` holds `input_capacity` bytes, at least
+        /// 2, and `previous_bytes` is null or as large). Other entry points may run on the same core from inside an op.
+        #[inline(always)]
+        pub(super) unsafe fn new(core: *mut i2chid_core) -> Self {
+            CoreRef(core)
         }
-    }};
+
+        pub(super) fn write_i2c(self, bytes: &[u8]) -> c_int {
+            call!(self, write_i2c, bytes.as_ptr(), bytes.len() as u16)
+        }
+        pub(super) fn read_input(self) -> c_int {
+            call!(self, read_input)
+        }
+        pub(super) fn input_bytes(self) -> Report {
+            Report(call!(self, input_bytes))
+        }
+        /// None when the shim has no previous buffer
+        pub(super) fn previous_bytes(self) -> Option<Report> {
+            let p = call!(self, previous_bytes);
+            if p.is_null() { None } else { Some(Report(p)) }
+        }
+        pub(super) fn has_previous_bytes(self) -> bool {
+            !call!(self, previous_bytes).is_null()
+        }
+        pub(super) fn alloc_previous(self) -> bool {
+            call!(self, alloc_previous)
+        }
+        pub(super) fn swap_buffers(self) {
+            call!(self, swap_buffers)
+        }
+        /// Delivers the payload of `report`: the `length - 2` bytes after the length field (length > 2)
+        pub(super) fn deliver(self, report: Report, length: u16) -> c_int {
+            call!(self, deliver, report.0.wrapping_add(2), length - 2)
+        }
+        pub(super) fn gate_sleep(self, event: Event, timeout_ns: u64) -> c_int {
+            call!(self, gate_sleep, self.event(event), timeout_ns)
+        }
+        pub(super) fn gate_wakeup(self, event: Event) {
+            call!(self, gate_wakeup, self.event(event))
+        }
+        pub(super) fn msleep(self, ms: u32) {
+            call!(self, msleep, ms)
+        }
+        pub(super) fn now_ns(self) -> u64 {
+            call!(self, now_ns)
+        }
+        pub(super) fn source_enable(self) {
+            call!(self, source_enable)
+        }
+        pub(super) fn source_disable(self) {
+            call!(self, source_disable)
+        }
+        pub(super) fn timer_start(self, fallback: bool, ms: u32) {
+            call!(self, timer_start, fallback, ms)
+        }
+        pub(super) fn timer_arm(self, fallback: bool, ms: u32) {
+            call!(self, timer_arm, fallback, ms)
+        }
+        pub(super) fn timer_stop(self, fallback: bool) {
+            call!(self, timer_stop, fallback)
+        }
+        /// The message has at most one %x conversion
+        pub(super) fn log(self, message: &CStr, arg: u32) {
+            call!(self, log, message.as_ptr(), arg)
+        }
+
+        /// The event's address: the address of its field, computed without touching the core
+        fn event(self, event: Event) -> *const c_void {
+            let offset = match event {
+                Event::ResetPending => offset_of!(i2chid_core, reset_pending),
+                Event::ResetInProgress => offset_of!(i2chid_core, reset_in_progress),
+            };
+            self.0.cast::<u8>().wrapping_add(offset) as *const c_void
+        }
+    }
+
+    /// Getter and setter per field, each one read or write through the raw pointer
+    macro_rules! fields {
+        ($($field:ident, $set:ident: $t:ty;)*) => {
+            impl CoreRef {
+                $(
+                    #[inline(always)]
+                    #[allow(dead_code)]
+                    pub(super) fn $field(self) -> $t {
+                        // SAFETY: CoreRef::new
+                        unsafe { addr_of!((*self.0).$field).read() }
+                    }
+                    #[inline(always)]
+                    #[allow(dead_code)]
+                    pub(super) fn $set(self, value: $t) {
+                        // SAFETY: CoreRef::new
+                        unsafe { addr_of_mut!((*self.0).$field).write(value) }
+                    }
+                )*
+            }
+        };
+    }
+
+    /// The C `bool` fields: read as `!= 0`, written as 0 or 1
+    macro_rules! flags {
+        ($($field:ident, $set:ident;)*) => {
+            impl CoreRef {
+                $(
+                    #[inline(always)]
+                    #[allow(dead_code)]
+                    pub(super) fn $field(self) -> bool {
+                        // SAFETY: CoreRef::new
+                        unsafe { addr_of!((*self.0).$field).read() != 0 }
+                    }
+                    #[inline(always)]
+                    #[allow(dead_code)]
+                    pub(super) fn $set(self, value: bool) {
+                        // SAFETY: CoreRef::new
+                        unsafe { addr_of_mut!((*self.0).$field).write(value as u8) }
+                    }
+                )*
+            }
+        };
+    }
+
+    flags! {
+        awake, set_awake;
+        ready_for_input, set_ready_for_input;
+        reset_pending, set_reset_pending;
+        reset_in_progress, set_reset_in_progress;
+        is_interrupt_started, set_is_interrupt_started;
+        fallback_active, set_fallback_active;
+        interrupt_seen, set_interrupt_seen;
+        input_read_active, set_input_read_active;
+        has_interrupt_simulator, set_has_interrupt_simulator;
+        has_interrupt_source, set_has_interrupt_source;
+        has_fallback_timer, set_has_fallback_timer;
+        has_input_storage, set_has_input_storage;
+    }
+
+    fields! {
+        input_capacity, set_input_capacity: u16;
+        command_register, set_command_register: u16;
+        quirks, set_quirks: u32;
+        input_generation, set_input_generation: u32;
+        previous_length, set_previous_length: u16;
+        polling_activity, set_polling_activity: u64;
+    }
+
+    impl Report {
+        /// The report's first two bytes, little endian: its total length
+        pub(super) fn length(self) -> u16 {
+            // SAFETY: CoreRef::new (a report buffer holds at least 2 bytes)
+            let bytes = unsafe { self.0.cast::<[u8; 2]>().read() };
+            u16::from_le_bytes(bytes)
+        }
+
+        /// The first `length` bytes are equal (length <= input_capacity)
+        pub(super) fn same_start(self, other: Report, length: u16) -> bool {
+            // SAFETY: CoreRef::new (both buffers hold input_capacity bytes); the slices do not outlive the call
+            unsafe {
+                core::slice::from_raw_parts(self.0, length as usize) == core::slice::from_raw_parts(other.0, length as usize)
+            }
+        }
+    }
 }
 
-macro_rules! flag {
-    ($core:expr, $field:ident) => {
-        (*$core).$field != 0
-    };
-}
-
-macro_rules! set {
-    ($core:expr, $field:ident, $value:expr) => {
-        (*$core).$field = ($value) as u8
-    };
-}
-
-/// A message is a literal with at most one %x conversion
-macro_rules! log {
-    ($core:expr, $message:literal, $arg:expr) => {
-        op!($core, log, concat!($message, "\0").as_ptr() as *const c_char, $arg)
-    };
-}
+use access::{CoreRef, Event};
+use core::ffi::CStr;
+use core::ptr::addr_of_mut;
 
 struct Quirk {
     vendor: u16,
@@ -201,111 +381,158 @@ pub extern "C" fn i2chid_lookup_quirks(vendor: u16, product: u16) -> u32 {
     quirks
 }
 
+
+// ---- the C entry points: the pointer becomes a handle, the rest is safe code ----
+
 #[no_mangle]
 pub unsafe extern "C" fn i2chid_core_init(core: *mut i2chid_core, ops: *const i2chid_ops, ctx: *mut c_void) {
-    core::ptr::write(
-        core,
-        i2chid_core {
-            ops,
-            ctx,
-            awake: 1,
-            ready_for_input: 0,
-            reset_pending: 0,
-            reset_in_progress: 0,
-            is_interrupt_started: 0,
-            fallback_active: 0,
-            interrupt_seen: 0,
-            input_read_active: 0,
-            has_interrupt_simulator: 0,
-            has_interrupt_source: 0,
-            has_fallback_timer: 0,
-            has_input_storage: 0,
-            input_capacity: 0,
-            command_register: 0,
-            quirks: 0,
-            input_generation: 0,
-            previous_length: 0,
-            polling_activity: 0,
-        },
-    );
+    let value = i2chid_core {
+        ops,
+        ctx,
+        awake: 1,
+        ready_for_input: 0,
+        reset_pending: 0,
+        reset_in_progress: 0,
+        is_interrupt_started: 0,
+        fallback_active: 0,
+        interrupt_seen: 0,
+        input_read_active: 0,
+        has_interrupt_simulator: 0,
+        has_interrupt_source: 0,
+        has_fallback_timer: 0,
+        has_input_storage: 0,
+        input_capacity: 0,
+        command_register: 0,
+        quirks: 0,
+        input_generation: 0,
+        previous_length: 0,
+        polling_activity: 0,
+    };
+    // SAFETY: the caller passes writable storage for the core
+    unsafe { core.write(value) }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn i2chid_core_teardown(core: *mut i2chid_core) {
-    set!(core, ready_for_input, 0);
-    set!(core, awake, 0);
-    i2chid_stop_interrupt(core);
-}
-
-unsafe fn start_polling_fallback(core: *mut i2chid_core) {
-    if !flag!(core, has_fallback_timer)
-        || flag!(core, fallback_active)
-        || flag!(core, has_interrupt_simulator)
-        || !flag!(core, is_interrupt_started)
-    {
-        return;
-    }
-    // Polling compares each report with the previous one to back off while idle
-    if op!(core, previous_bytes).is_null() && !op!(core, alloc_previous) {
-        return;
-    }
-    log!(core, "No interrupt arrived after the reset, polling as a fallback until one does", 0);
-    (*core).previous_length = 0;
-    (*core).polling_activity = op!(core, now_ns);
-    set!(core, fallback_active, 1);
-    op!(core, timer_start, true, INTERRUPT_SIMULATOR_TIMEOUT);
-}
-
-unsafe fn stop_polling_fallback(core: *mut i2chid_core) {
-    if !flag!(core, fallback_active) {
-        return;
-    }
-    set!(core, fallback_active, 0);
-    if flag!(core, has_fallback_timer) {
-        op!(core, timer_stop, true);
-    }
-    log!(core, "Interrupts work, polling fallback stopped", 0);
+    // SAFETY: the caller passes an initialised core
+    teardown(unsafe { CoreRef::new(core) })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn i2chid_start_interrupt(core: *mut i2chid_core) {
-    if flag!(core, is_interrupt_started) {
-        return;
-    }
-
-    if flag!(core, has_interrupt_simulator) {
-        (*core).previous_length = 0;
-        (*core).polling_activity = op!(core, now_ns);
-        set!(core, is_interrupt_started, 1);
-        op!(core, timer_start, false, INTERRUPT_SIMULATOR_TIMEOUT);
-    } else if flag!(core, has_interrupt_source) {
-        set!(core, is_interrupt_started, 1);
-        op!(core, source_enable);
-    }
+    // SAFETY: as above
+    start_interrupt(unsafe { CoreRef::new(core) })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn i2chid_stop_interrupt(core: *mut i2chid_core) {
-    if !flag!(core, is_interrupt_started) {
+    // SAFETY: as above
+    stop_interrupt(unsafe { CoreRef::new(core) })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn i2chid_interrupt_occurred(core: *mut i2chid_core) {
+    // SAFETY: as above
+    interrupt_occurred(unsafe { CoreRef::new(core) })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn i2chid_simulate_interrupt(core: *mut i2chid_core, fallback: bool) {
+    // SAFETY: as above
+    simulate_interrupt(unsafe { CoreRef::new(core) }, fallback)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn i2chid_set_power(core: *mut i2chid_core, on: bool) -> c_int {
+    // SAFETY: as above
+    set_power(unsafe { CoreRef::new(core) }, on)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn i2chid_reset(core: *mut i2chid_core) -> c_int {
+    // SAFETY: as above
+    reset(unsafe { CoreRef::new(core) })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn i2chid_set_power_state(core: *mut i2chid_core, state: c_ulong) -> c_int {
+    // SAFETY: as above
+    set_power_state(unsafe { CoreRef::new(core) }, state)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn i2chid_can_transfer_report(core: *const i2chid_core) -> bool {
+    // SAFETY: as above; only read
+    let core = unsafe { CoreRef::new(core as *mut i2chid_core) };
+    core.awake() && !core.reset_in_progress()
+}
+
+// ---- the life cycle (safe) ----
+
+fn teardown(core: CoreRef) {
+    core.set_ready_for_input(false);
+    core.set_awake(false);
+    stop_interrupt(core);
+}
+
+fn start_polling_fallback(core: CoreRef) {
+    if !core.has_fallback_timer() || core.fallback_active() || core.has_interrupt_simulator() || !core.is_interrupt_started() {
+        return;
+    }
+    // Polling compares each report with the previous one to back off while idle
+    if !core.has_previous_bytes() && !core.alloc_previous() {
+        return;
+    }
+    core.log(c"No interrupt arrived after the reset, polling as a fallback until one does", 0);
+    core.set_previous_length(0);
+    core.set_polling_activity(core.now_ns());
+    core.set_fallback_active(true);
+    core.timer_start(true, INTERRUPT_SIMULATOR_TIMEOUT);
+}
+
+fn stop_polling_fallback(core: CoreRef) {
+    if !core.fallback_active() {
+        return;
+    }
+    core.set_fallback_active(false);
+    if core.has_fallback_timer() {
+        core.timer_stop(true);
+    }
+    core.log(c"Interrupts work, polling fallback stopped", 0);
+}
+
+fn start_interrupt(core: CoreRef) {
+    if core.is_interrupt_started() {
         return;
     }
 
-    (*core).input_generation = (*core).input_generation.wrapping_add(1);
-    set!(core, is_interrupt_started, 0);
-    if flag!(core, fallback_active) {
-        set!(core, fallback_active, 0);
-        op!(core, timer_stop, true);
-    }
-    if flag!(core, has_interrupt_simulator) {
-        op!(core, timer_stop, false);
-    } else if flag!(core, has_interrupt_source) {
-        op!(core, source_disable);
+    if core.has_interrupt_simulator() {
+        core.set_previous_length(0);
+        core.set_polling_activity(core.now_ns());
+        core.set_is_interrupt_started(true);
+        core.timer_start(false, INTERRUPT_SIMULATOR_TIMEOUT);
+    } else if core.has_interrupt_source() {
+        core.set_is_interrupt_started(true);
+        core.source_enable();
     }
 }
 
-/// The input report length: its first two bytes, little endian
-unsafe fn le16(p: *const u8) -> u16 {
-    (*p as u16) | ((*p.add(1) as u16) << 8)
+fn stop_interrupt(core: CoreRef) {
+    if !core.is_interrupt_started() {
+        return;
+    }
+
+    core.set_input_generation(core.input_generation().wrapping_add(1));
+    core.set_is_interrupt_started(false);
+    if core.fallback_active() {
+        core.set_fallback_active(false);
+        core.timer_stop(true);
+    }
+    if core.has_interrupt_simulator() {
+        core.timer_stop(false);
+    } else if core.has_interrupt_source() {
+        core.source_disable();
+    }
 }
 
 /// An input report starts with its total length (including the 2 length bytes). 0 is the reset
@@ -326,107 +553,102 @@ fn polling_interval_ms(reset_pending: bool, seen_change: bool, idle_ns: u64) -> 
     INTERRUPT_SIMULATOR_TIMEOUT
 }
 
-unsafe fn get_input_report(core: *mut i2chid_core) {
+fn get_input_report(core: CoreRef) {
     // Recheck inside the work-loop gate, including callbacks queued before sleep.
-    if !flag!(core, awake) && !flag!(core, reset_pending) {
+    if !core.awake() && !core.reset_pending() {
         return;
     }
-    if !flag!(core, has_input_storage) || flag!(core, input_read_active) {
+    if !core.has_input_storage() || core.input_read_active() {
         return;
     }
 
     // A controller wait can open a shared work-loop gate: discard the read if sleep or teardown intervened.
-    let generation = (*core).input_generation;
-    set!(core, input_read_active, 1);
-    let read_result = op!(core, read_input);
-    set!(core, input_read_active, 0);
-    if read_result != 0 || generation != (*core).input_generation {
+    let generation = core.input_generation();
+    core.set_input_read_active(true);
+    let read_result = core.read_input();
+    core.set_input_read_active(false);
+    if read_result != 0 || generation != core.input_generation() {
         return;
     }
     // A teardown with no generation change (nothing was started) released the buffer during the read
-    if !flag!(core, has_input_storage) {
+    if !core.has_input_storage() {
         return;
     }
 
-    let report = op!(core, input_bytes);
-    let mut length = le16(report);
-    if length == 0 && flag!(core, reset_pending) {
-        set!(core, reset_pending, 0);
-        op!(core, gate_wakeup, addr_of!((*core).reset_pending) as *const c_void);
+    let report = core.input_bytes();
+    let mut length = report.length();
+    if length == 0 && core.reset_pending() {
+        core.set_reset_pending(false);
+        core.gate_wakeup(Event::ResetPending);
     }
-    if !flag!(core, ready_for_input) {
+    if !core.ready_for_input() {
         return;
     }
+    let capacity = core.input_capacity();
     // Linux I2C_HID_QUIRK_BAD_INPUT_SIZE: the device's length field is wrong, take the whole read
-    if (*core).quirks & I2C_HID_QUIRK_BAD_INPUT_SIZE != 0 && length != 0 && (length > (*core).input_capacity || length < 2) {
-        length = (*core).input_capacity;
+    if core.quirks() & I2C_HID_QUIRK_BAD_INPUT_SIZE != 0 && length != 0 && (length > capacity || length < 2) {
+        length = capacity;
     }
-    if !valid_input_length(length, (*core).input_capacity) {
+    if !valid_input_length(length, core.input_capacity()) {
         return;
     }
 
-    let previous = op!(core, previous_bytes);
-    if !previous.is_null()
-        && (length != (*core).previous_length
-            || core::slice::from_raw_parts(previous, length as usize) != core::slice::from_raw_parts(report, length as usize))
-    {
-        (*core).polling_activity = op!(core, now_ns);
-        (*core).previous_length = length;
-        op!(core, swap_buffers);
+    if let Some(previous) = core.previous_bytes() {
+        if length != core.previous_length() || !previous.same_start(report, length) {
+            core.set_polling_activity(core.now_ns());
+            core.set_previous_length(length);
+            core.swap_buffers();
+        }
     }
 
     // Clients can retain a delivered descriptor beyond handleReport(): the shim gives each valid report
     // independent storage.
-    let ret = op!(core, deliver, report.add(2), length - 2);
+    let ret = core.deliver(report, length);
     if ret != 0 {
-        log!(core, "Error handling input report: 0x%.8x", ret as u32);
+        core.log(c"Error handling input report: 0x%.8x", ret as u32);
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn i2chid_interrupt_occurred(core: *mut i2chid_core) {
+fn interrupt_occurred(core: CoreRef) {
     // The interrupt source and command gate are attached to the same work loop.
-    set!(core, interrupt_seen, 1);
-    if flag!(core, fallback_active) {
+    core.set_interrupt_seen(true);
+    if core.fallback_active() {
         stop_polling_fallback(core);
     }
-    if flag!(core, is_interrupt_started) {
+    if core.is_interrupt_started() {
         get_input_report(core);
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn i2chid_simulate_interrupt(core: *mut i2chid_core, fallback: bool) {
-    if !flag!(core, is_interrupt_started) {
+fn simulate_interrupt(core: CoreRef, fallback: bool) {
+    if !core.is_interrupt_started() {
         return;
     }
-    if fallback && !flag!(core, fallback_active) {
+    if fallback && !core.fallback_active() {
         return;
     }
     get_input_report(core);
-    if !flag!(core, is_interrupt_started) {
+    if !core.is_interrupt_started() {
         return;
     }
 
-    let now = op!(core, now_ns);
-    let idle_ns = now.wrapping_sub((*core).polling_activity);
-    let interval = polling_interval_ms(flag!(core, reset_pending), (*core).previous_length != 0, idle_ns);
-    op!(core, timer_arm, fallback, interval);
+    let now = core.now_ns();
+    let idle_ns = now.wrapping_sub(core.polling_activity());
+    let interval = polling_interval_ms(core.reset_pending(), core.previous_length() != 0, idle_ns);
+    core.timer_arm(fallback, interval);
 }
 
 /// A 4-byte command: register, report type/ID, opcode (VoodooI2CHIDDeviceCommand)
-unsafe fn write_command(core: *mut i2chid_core, report_type_id: u8, opcode: u8) -> c_int {
-    let reg = (*core).command_register;
-    let command = [reg as u8, (reg >> 8) as u8, report_type_id, opcode];
-    op!(core, write_i2c, command.as_ptr(), 4)
+fn write_command(core: CoreRef, report_type_id: u8, opcode: u8) -> c_int {
+    let reg = core.command_register();
+    core.write_i2c(&[reg as u8, (reg >> 8) as u8, report_type_id, opcode])
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn i2chid_set_power(core: *mut i2chid_core, on: bool) -> c_int {
+fn set_power(core: CoreRef, on: bool) -> c_int {
     let mut attempts: c_int = 5;
     loop {
         let ret = write_command(core, if on { I2C_HID_PWR_ON } else { I2C_HID_PWR_SLEEP }, I2CHID_OPCODE_SET_POWER);
-        op!(core, msleep, 100);
+        core.msleep(100);
         if ret == I2CHID_OK {
             return ret;
         }
@@ -437,44 +659,43 @@ pub unsafe extern "C" fn i2chid_set_power(core: *mut i2chid_core, on: bool) -> c
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn i2chid_reset(core: *mut i2chid_core) -> c_int {
-    if flag!(core, reset_in_progress) {
+fn reset(core: CoreRef) -> c_int {
+    if core.reset_in_progress() {
         return I2CHID_BUSY;
     }
 
-    set!(core, reset_in_progress, 1);
-    let was_ready = flag!(core, ready_for_input);
-    set!(core, ready_for_input, 0);
-    let mut ret = i2chid_set_power(core, true);
+    core.set_reset_in_progress(true);
+    let was_ready = core.ready_for_input();
+    core.set_ready_for_input(false);
+    let mut ret = set_power(core, true);
     'done: {
         if ret != I2CHID_OK {
             break 'done;
         }
 
         // Establish the predicate before RESET can produce an interrupt.
-        set!(core, reset_pending, 1);
+        core.set_reset_pending(true);
         ret = write_command(core, 0, I2CHID_OPCODE_RESET);
         if ret != I2CHID_OK {
             break 'done;
         }
 
-        if (*core).quirks & I2C_HID_QUIRK_NO_IRQ_AFTER_RESET != 0 {
-            op!(core, msleep, 100);
-            set!(core, reset_pending, 0);
+        if core.quirks() & I2C_HID_QUIRK_NO_IRQ_AFTER_RESET != 0 {
+            core.msleep(100);
+            core.set_reset_pending(false);
         } else {
             // Preserve this driver's 12-second allowance for slow firmware.
-            let deadline = op!(core, now_ns).wrapping_add(12_000_000_000);
-            while flag!(core, reset_pending) {
-                let now = op!(core, now_ns);
+            let deadline = core.now_ns().wrapping_add(12_000_000_000);
+            while core.reset_pending() {
+                let now = core.now_ns();
                 let remaining = if deadline > now { deadline - now } else { 1 };
-                let result = op!(core, gate_sleep, addr_of!((*core).reset_pending) as *const c_void, remaining);
-                if result == I2CHID_SLEEP_TIMED_OUT && flag!(core, reset_pending) {
+                let result = core.gate_sleep(Event::ResetPending, remaining);
+                if result == I2CHID_SLEEP_TIMED_OUT && core.reset_pending() {
                     // Like Linux i2c-hid (and this driver before), a missing reset ACK is not fatal:
                     // plenty of devices never send it but work fine afterwards.
-                    log!(core, "Timeout waiting for device to complete host initiated reset, continuing", 0);
+                    core.log(c"Timeout waiting for device to complete host initiated reset, continuing", 0);
                     // No interrupt has ever arrived on an APIC pin: it may not be routed, so poll as well
-                    if !flag!(core, interrupt_seen) {
+                    if !core.interrupt_seen() {
                         start_polling_fallback(core);
                     }
                     break;
@@ -488,68 +709,62 @@ pub unsafe extern "C" fn i2chid_reset(core: *mut i2chid_core) -> c_int {
     }
 
     // Linux i2c_hid_finish_hwreset(): SET_POWER(ON) after the reset, except for devices it breaks
-    if ret == I2CHID_OK && (*core).quirks & I2C_HID_QUIRK_NO_WAKEUP_AFTER_RESET == 0 {
-        ret = i2chid_set_power(core, true);
+    if ret == I2CHID_OK && core.quirks() & I2C_HID_QUIRK_NO_WAKEUP_AFTER_RESET == 0 {
+        ret = set_power(core, true);
     }
 
-    set!(core, reset_pending, 0);
+    core.set_reset_pending(false);
     if ret != I2CHID_OK {
-        log!(core, "HID reset failed: 0x%.8x", ret as u32);
+        core.log(c"HID reset failed: 0x%.8x", ret as u32);
         // Best effort only; preserve the original failure for the caller.
-        let _ = i2chid_set_power(core, false);
-        set!(core, awake, 0);
-        i2chid_stop_interrupt(core);
+        let _ = set_power(core, false);
+        core.set_awake(false);
+        stop_interrupt(core);
     }
-    set!(core, ready_for_input, was_ready && ret == I2CHID_OK);
-    set!(core, reset_in_progress, 0);
-    op!(core, gate_wakeup, addr_of!((*core).reset_in_progress) as *const c_void);
+    core.set_ready_for_input(was_ready && ret == I2CHID_OK);
+    core.set_reset_in_progress(false);
+    core.gate_wakeup(Event::ResetInProgress);
     ret
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn i2chid_set_power_state(core: *mut i2chid_core, state: c_ulong) -> c_int {
+fn set_power_state(core: CoreRef, state: c_ulong) -> c_int {
     // Let an existing RESET finish before changing its power state.
-    while flag!(core, reset_in_progress) {
-        if op!(core, gate_sleep, addr_of!((*core).reset_in_progress) as *const c_void, 0) != I2CHID_SLEEP_AWAKENED {
+    while core.reset_in_progress() {
+        if core.gate_sleep(Event::ResetInProgress, 0) != I2CHID_SLEEP_AWAKENED {
             return I2CHID_ABORTED;
         }
     }
     if state == 0 {
-        if !flag!(core, awake) {
+        if !core.awake() {
             return I2CHID_OK;
         }
-        set!(core, ready_for_input, 0);
+        core.set_ready_for_input(false);
         let mut ret = I2CHID_OK;
-        if (*core).quirks & I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND == 0 {
-            ret = i2chid_set_power(core, false);
+        if core.quirks() & I2C_HID_QUIRK_NO_SLEEP_ON_SUSPEND == 0 {
+            ret = set_power(core, false);
         }
         // The provider may power down even if SET_POWER failed.
-        i2chid_stop_interrupt(core);
-        set!(core, awake, 0);
+        stop_interrupt(core);
+        core.set_awake(false);
         return ret;
     }
-    if flag!(core, awake) {
+    if core.awake() {
         return I2CHID_OK;
     }
 
-    set!(core, ready_for_input, 0);
-    if (*core).quirks & I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME != 0 {
-        op!(core, msleep, 1500);
+    core.set_ready_for_input(false);
+    if core.quirks() & I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME != 0 {
+        core.msleep(1500);
     }
-    i2chid_start_interrupt(core); // Arm input after the firmware delay, before RESET.
-    let ret = if (*core).quirks & I2C_HID_QUIRK_RESET_ON_RESUME != 0 { i2chid_reset(core) } else { i2chid_set_power(core, true) };
+    start_interrupt(core); // Arm input after the firmware delay, before RESET.
+    let ret = if core.quirks() & I2C_HID_QUIRK_RESET_ON_RESUME != 0 { reset(core) } else { set_power(core, true) };
     if ret != I2CHID_OK {
-        i2chid_stop_interrupt(core);
+        stop_interrupt(core);
         return ret;
     }
-    set!(core, awake, 1);
-    set!(core, ready_for_input, 1);
+    core.set_awake(true);
+    core.set_ready_for_input(true);
     I2CHID_OK
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn i2chid_can_transfer_report(core: *const i2chid_core) -> bool {
-    (*core).awake != 0 && (*core).reset_in_progress == 0
 }
 
 #[cfg(test)]
@@ -558,7 +773,7 @@ mod tests {
 
     #[test]
     fn quirks() {
-        assert_eq!(i2chid_lookup_quirks(0x0911, 0x5288), I2C_HID_QUIRK_NO_IRQ_AFTER_RESET);
+        assert_eq!(i2chid_lookup_quirks(0x0911, 0x5288), I2C_HID_QUIRK_NO_IRQ_AFTER_RESET | I2C_HID_QUIRK_BAD_INPUT_SIZE);
         assert_eq!(i2chid_lookup_quirks(0x044E, 0x1234), I2C_HID_QUIRK_RESET_ON_RESUME);
         assert_eq!(i2chid_lookup_quirks(0x0911, 0x0000), 0);
         assert_eq!(i2chid_lookup_quirks(0, 0), 0);
