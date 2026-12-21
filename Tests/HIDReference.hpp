@@ -176,6 +176,7 @@ class RefHID {
     bool reset_in_progress = false;
     bool is_interrupt_started = false;
     bool fallback_active = false;
+    bool fallback_wanted = false;   // DEVIATION from the original, see setPowerStateGated()
     bool interrupt_seen = false;
     bool input_read_active = false;
     UInt32 quirks = 0;
@@ -391,6 +392,9 @@ IOReturn RefHID::setPowerStateGated(unsigned long whichState) {
     if (quirks & I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME)
         IOSleep(1500);
     startInterrupt(); // Arm input after the firmware delay, before RESET.
+    // DEVIATION from the original: a device that depended on the polling fallback stayed silent after wake
+    if (fallback_wanted)
+        startPollingFallback();
     IOReturn ret = (quirks & I2C_HID_QUIRK_RESET_ON_RESUME) ?
         resetHIDDeviceGated() : setHIDPowerState(kVoodooI2CStateOn);
     if (ret != kIOReturnSuccess) {
@@ -431,6 +435,7 @@ void RefHID::startPollingFallback() {
     previous_length = 0;
     clock_get_uptime(&polling_activity);
     fallback_active = true;
+    fallback_wanted = true;
     fallback_timer->enable();
     fallback_timer->setTimeoutMS(INTERRUPT_SIMULATOR_TIMEOUT);
 }
@@ -439,6 +444,7 @@ void RefHID::stopPollingFallback() {
     if (!fallback_active)
         return;
     fallback_active = false;
+    fallback_wanted = false;
     if (fallback_timer) {
         fallback_timer->cancelTimeout();
         fallback_timer->disable();

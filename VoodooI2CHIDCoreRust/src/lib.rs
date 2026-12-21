@@ -95,6 +95,7 @@ pub struct i2chid_core {
 
     pub input_generation: u32,
     pub previous_length: u16,
+    pub fallback_wanted: u8,
     pub polling_activity: u64,
 }
 
@@ -112,6 +113,7 @@ const _: () = {
     assert!(core::mem::offset_of!(i2chid_core, quirks) == 32);
     assert!(core::mem::offset_of!(i2chid_core, input_generation) == 36);
     assert!(core::mem::offset_of!(i2chid_core, previous_length) == 40);
+    assert!(core::mem::offset_of!(i2chid_core, fallback_wanted) == 42);
     assert!(core::mem::offset_of!(i2chid_core, polling_activity) == 48);
 };
 
@@ -306,6 +308,7 @@ mod access {
         reset_in_progress, set_reset_in_progress;
         is_interrupt_started, set_is_interrupt_started;
         fallback_active, set_fallback_active;
+        fallback_wanted, set_fallback_wanted;
         interrupt_seen, set_interrupt_seen;
         input_read_active, set_input_read_active;
         has_interrupt_simulator, set_has_interrupt_simulator;
@@ -406,6 +409,7 @@ pub unsafe extern "C" fn i2chid_core_init(core: *mut i2chid_core, ops: *const i2
         quirks: 0,
         input_generation: 0,
         previous_length: 0,
+        fallback_wanted: 0,
         polling_activity: 0,
     };
     // SAFETY: the caller passes writable storage for the core
@@ -487,6 +491,7 @@ fn start_polling_fallback(core: CoreRef) {
     core.set_previous_length(0);
     core.set_polling_activity(core.now_ns());
     core.set_fallback_active(true);
+    core.set_fallback_wanted(true);
     core.timer_start(true, INTERRUPT_SIMULATOR_TIMEOUT);
 }
 
@@ -495,6 +500,7 @@ fn stop_polling_fallback(core: CoreRef) {
         return;
     }
     core.set_fallback_active(false);
+    core.set_fallback_wanted(false);
     if core.has_fallback_timer() {
         core.timer_stop(true);
     }
@@ -757,6 +763,11 @@ fn set_power_state(core: CoreRef, state: c_ulong) -> c_int {
         core.msleep(1500);
     }
     start_interrupt(core); // Arm input after the firmware delay, before RESET.
+    // Sleep stopped the polling fallback, and only a RESET without an acknowledgement starts it. A device that
+    // depends on it would stay silent after wake (and could not deliver the acknowledgement either).
+    if core.fallback_wanted() {
+        start_polling_fallback(core);
+    }
     let ret = if core.quirks() & I2C_HID_QUIRK_RESET_ON_RESUME != 0 { reset(core) } else { set_power(core, true) };
     if ret != I2CHID_OK {
         stop_interrupt(core);

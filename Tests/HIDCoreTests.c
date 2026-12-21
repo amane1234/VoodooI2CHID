@@ -93,6 +93,32 @@ static void test_reset_timeout_continues(void) {
     done(&e);
 }
 
+static void test_fallback_after_sleep(void) {
+    env e; setup(&e, 2, 64);                                   /* the pin never fires: the fallback resumes after wake */
+    e.f.ack_mode = 1;
+    i2chid_start_interrupt(&e.c);
+    CHECK(i2chid_reset(&e.c) == 0 && e.c.fallback_active);
+    CHECK(i2chid_set_power_state(&e.c, 0) == 0 && !e.c.fallback_active);
+    CHECK(i2chid_set_power_state(&e.c, 1) == 0 && e.c.fallback_active && e.c.awake);
+    const uint8_t payload[3] = {4, 5, 6};
+    unsigned delivered = e.f.delivered;
+    hf_queue_payload(&e.f, payload, 3);
+    i2chid_simulate_interrupt(&e.c, true);
+    CHECK(e.f.delivered == delivered + 1);
+    i2chid_interrupt_occurred(&e.c);                           /* interrupts work after all: no fallback from here on */
+    CHECK(!e.c.fallback_active);
+    CHECK(i2chid_set_power_state(&e.c, 0) == 0 && i2chid_set_power_state(&e.c, 1) == 0 && !e.c.fallback_active);
+    done(&e);
+    setup(&e, 2, 64);                                          /* a wake that fails leaves nothing running */
+    e.f.ack_mode = 1;
+    i2chid_start_interrupt(&e.c);
+    i2chid_reset(&e.c);
+    i2chid_set_power_state(&e.c, 0);
+    e.f.writes_to_fail = 99;
+    CHECK(i2chid_set_power_state(&e.c, 1) != 0 && !e.c.fallback_active && !e.c.is_interrupt_started);
+    done(&e);
+}
+
 static void test_reset_failures(void) {
     env e; setup(&e, 1, 64);
     e.f.writes_to_fail = 99;
@@ -325,6 +351,7 @@ int main(void) {
     test_input_bad_size();
     test_reset_acknowledged();
     test_reset_timeout_continues();
+    test_fallback_after_sleep();
     test_reset_failures();
     test_input();
     test_polling();

@@ -75,6 +75,7 @@ static void start_polling_fallback(i2chid_core* core) {
     core->previous_length = 0;
     core->polling_activity = OPS->now_ns(CTX);
     core->fallback_active = true;
+    core->fallback_wanted = true;
     OPS->timer_start(CTX, true, INTERRUPT_SIMULATOR_TIMEOUT);
 }
 
@@ -82,6 +83,7 @@ static void stop_polling_fallback(i2chid_core* core) {
     if (!core->fallback_active)
         return;
     core->fallback_active = false;
+    core->fallback_wanted = false;
     if (core->has_fallback_timer)
         OPS->timer_stop(CTX, true);
     OPS->log(CTX, "Interrupts work, polling fallback stopped", 0);
@@ -296,6 +298,10 @@ int i2chid_set_power_state(i2chid_core* core, unsigned long state) {
     if (core->quirks & I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME)
         OPS->msleep(CTX, 1500);
     i2chid_start_interrupt(core); /* Arm input after the firmware delay, before RESET. */
+    /* Sleep stopped the polling fallback, and only a RESET without an acknowledgement starts it. A device that
+       depends on it would stay silent after wake (and could not deliver the acknowledgement either). */
+    if (core->fallback_wanted)
+        start_polling_fallback(core);
     int ret = (core->quirks & I2C_HID_QUIRK_RESET_ON_RESUME) ? i2chid_reset(core) : i2chid_set_power(core, true);
     if (ret != I2CHID_OK) {
         i2chid_stop_interrupt(core);

@@ -171,7 +171,7 @@ static void scenario(uint64_t seed) {
         if (hasret && rr != rc) { ok = false; MISMATCH("seed %llu step %u op %u: returned %d vs %d", (unsigned long long) seed, step, op, rr, rc); }
         if (ref.awake != core.awake || ref.ready_for_input != core.ready_for_input || ref.reset_pending != core.reset_pending ||
             ref.reset_in_progress != core.reset_in_progress || ref.is_interrupt_started != core.is_interrupt_started ||
-            ref.fallback_active != core.fallback_active || ref.interrupt_seen != core.interrupt_seen ||
+            ref.fallback_active != core.fallback_active || ref.fallback_wanted != core.fallback_wanted || ref.interrupt_seen != core.interrupt_seen ||
             ref.previous_length != core.previous_length || ref.polling_activity != core.polling_activity ||
             ref.input_generation != core.input_generation || ref.input_read_active != core.input_read_active ||
             fr.now != fc.now || fr.cur != fc.cur || fr.delivered != fc.delivered || fr.log_n != fc.log_n) {

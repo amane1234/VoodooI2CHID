@@ -107,6 +107,7 @@ typedef struct i2chid_core {
 
     unsigned input_generation;
     uint16_t previous_length;
+    bool fallback_wanted;     /* no interrupt has stopped the polling fallback yet: resume it after sleep */
     uint64_t polling_activity;
 } i2chid_core;
 
