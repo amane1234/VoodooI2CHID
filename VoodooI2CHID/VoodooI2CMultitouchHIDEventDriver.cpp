@@ -1122,25 +1122,26 @@ void VoodooI2CMultitouchHIDEventDriver::registerHIDPointerNotifications() {
 }
 
 void VoodooI2CMultitouchHIDEventDriver::unregisterHIDPointerNotifications() {
-    // Free device matching notifiers
+    // Free device matching notifiers. IONotifier::remove() also releases the notifier: another release here would be
+    // one too many
     if (usb_hid_publish_notify) {
         usb_hid_publish_notify->remove();
-        OSSafeReleaseNULL(usb_hid_publish_notify);
+        usb_hid_publish_notify = nullptr;
     }
 
     if (usb_hid_terminate_notify) {
         usb_hid_terminate_notify->remove();
-        OSSafeReleaseNULL(usb_hid_terminate_notify);
+        usb_hid_terminate_notify = nullptr;
     }
 
     if (bluetooth_hid_publish_notify) {
         bluetooth_hid_publish_notify->remove();
-        OSSafeReleaseNULL(bluetooth_hid_publish_notify);
+        bluetooth_hid_publish_notify = nullptr;
     }
 
     if (bluetooth_hid_terminate_notify) {
         bluetooth_hid_terminate_notify->remove();
-        OSSafeReleaseNULL(bluetooth_hid_terminate_notify);
+        bluetooth_hid_terminate_notify = nullptr;
     }
 
     OSSafeReleaseNULL(attached_hid_pointer_devices);
