@@ -68,6 +68,9 @@ class EXPORT VoodooI2CTouchscreenHIDEventDriver : public VoodooI2CMultitouchHIDE
      */
 
     bool checkStylus(AbsoluteTime timestamp, VoodooI2CMultitouchEvent event);
+
+    /* Reads the rotation of the display, which <checkRotation> applies to the coordinates */
+    void updateRotation();
     
     /*
      * Overriden to only check for kHIDUsage_Dig_TouchScreen
@@ -103,6 +106,8 @@ class EXPORT VoodooI2CTouchscreenHIDEventDriver : public VoodooI2CMultitouchHIDE
     UInt32 stylus_buttons = 0;
     IOFixed last_x = 0;
     IOFixed last_y = 0;
+    IOFixed last_stylus_x = 0;
+    IOFixed last_stylus_y = 0;
     IOFixed last_click_x = 0;
     IOFixed last_click_y = 0;
     IOFixed touch_start_x = 0;
@@ -154,6 +159,9 @@ class EXPORT VoodooI2CTouchscreenHIDEventDriver : public VoodooI2CMultitouchHIDE
 
     /* Reset variables associated with single touch */
     void resetTouch();
+
+    /* Ends a single touch without a click, releasing the button if it was a drag */
+    void cancelFingerTouch(AbsoluteTime timestamp);
     
     /* Start dragging */
     void dragStart();

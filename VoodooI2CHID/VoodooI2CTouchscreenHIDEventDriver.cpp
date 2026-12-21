@@ -162,6 +162,13 @@ bool VoodooI2CTouchscreenHIDEventDriver::checkStylus(AbsoluteTime timestamp, Voo
     for (unsigned int index = 0; index < count; ++index) {
         auto* stylus = OSDynamicCast(VoodooI2CDigitiserStylus, event.transducers->getObject(index));
 
+        if (stylus && stylus->type == kDigitiserTransducerStylus && !stylus->in_range && stylus_buttons != HOVER) {
+            // The pen left while pressed (a quick lift can skip the hover reports). An event that is out of range does
+            // not release the button, so end the press where it was.
+            stylus_buttons = HOVER;
+            dispatchDigitizerEventWithTiltOrientation(timestamp, stylus->secondary_id, stylus->type, 0x1, HOVER, last_stylus_x, last_stylus_y);
+        }
+
         if (stylus && stylus->type == kDigitiserTransducerStylus && stylus->in_range &&
             stylus->logical_max_x > 0 && stylus->logical_max_y > 0) {
             IOFixed x = ((stylus->coordinates.x.value() * 1.0f) / stylus->logical_max_x) * 65535;
@@ -170,7 +177,14 @@ bool VoodooI2CTouchscreenHIDEventDriver::checkStylus(AbsoluteTime timestamp, Voo
             IOFixed stylus_pressure = stylus->pressure_physical_max > 0 ? ((stylus->tip_pressure.value() * 1.0f) / stylus->pressure_physical_max) * 65535 : 0;
             
             checkRotation(&x, &y);
-            
+
+            // The pen takes over from a finger (or the palm): without this its watchdog clicked at the old position
+            if (is_finger_down)
+                cancelFingerTouch(timestamp);
+
+            last_stylus_x = x;
+            last_stylus_y = y;
+
             if (stylus->barrel_switch.value() != HOVER && stylus->barrel_switch.value() != RIGHT_CLICK && (stylus->barrel_switch.value()-barrel_switch_offset) != RIGHT_CLICK)
                 barrel_switch_offset = stylus->barrel_switch.value();
             if (stylus->eraser.value() != HOVER && stylus->eraser.value() != RIGHT_CLICK && (stylus->eraser.value()-eraser_switch_offset) != ERASE)
@@ -186,7 +200,7 @@ bool VoodooI2CTouchscreenHIDEventDriver::checkStylus(AbsoluteTime timestamp, Voo
                 stylus_buttons = ERASE;
             }
             
-            dispatchDigitizerEventWithTiltOrientation(timestamp, stylus->secondary_id, stylus->type, stylus->in_range, stylus_buttons, x, y, z, stylus_pressure, stylus->barrel_pressure.value(), stylus->azi_alti_orientation.twist.value(), stylus->tilt_orientation.x_tilt.value(), stylus->tilt_orientation.y_tilt.value());
+            dispatchDigitizerEventWithTiltOrientation(timestamp, stylus->secondary_id, stylus->type, stylus->in_range, stylus_buttons, x, y, z, stylus_pressure, stylus_barrel_pressure, stylus_twist, stylus_x_tilt, stylus_y_tilt);
 
             return true;
         }
@@ -227,6 +241,17 @@ void VoodooI2CTouchscreenHIDEventDriver::resetTouch() {
     drag_start_requested = false;
 }
 
+void VoodooI2CTouchscreenHIDEventDriver::cancelFingerTouch(AbsoluteTime timestamp) {
+    if (timer_source)
+        timer_source->cancelTimeout();
+
+    // A drag holds the button down, and only the watchdog that was just cancelled would have released it
+    if (is_dragging)
+        dispatchDigitizerEventWithTiltOrientation(timestamp, last_id, kDigitiserTransducerFinger, 0x1, HOVER, last_x, last_y);
+
+    resetTouch();
+}
+
 IOFramebuffer* VoodooI2CTouchscreenHIDEventDriver::getFramebuffer() {
     IORegistryEntry* display = NULL;
     IOFramebuffer* framebuffer = NULL;
@@ -242,6 +267,9 @@ IOFramebuffer* VoodooI2CTouchscreenHIDEventDriver::getFramebuffer() {
             IORegistryEntry *entry = parent ? parent->getParentEntry(gIOServicePlane) : NULL;
             if (entry)
                 framebuffer = reinterpret_cast<IOFramebuffer*>(entry->metaCast("IOFramebuffer"));
+            // Before the iterator, which may hold the last reference to the display, is gone
+            if (framebuffer)
+                framebuffer->retain();
         }
         
         iterator->release();
@@ -252,17 +280,9 @@ IOFramebuffer* VoodooI2CTouchscreenHIDEventDriver::getFramebuffer() {
     return framebuffer;
 }
 
-void VoodooI2CTouchscreenHIDEventDriver::forwardReport(VoodooI2CMultitouchEvent event, AbsoluteTime timestamp) {
-    if (!timer_source || !drag_timer_source || !scroll_timer_source ||
-        !multitouch_interface || !event.transducers)
-        return;
-    if (!active_framebuffer) {
+void VoodooI2CTouchscreenHIDEventDriver::updateRotation() {
+    if (!active_framebuffer)
         active_framebuffer = getFramebuffer();
-        
-        if (active_framebuffer) {
-            active_framebuffer->retain();
-        }
-    }
 
     if (active_framebuffer) {
         OSObject* transform = active_framebuffer->copyProperty(kIOFBTransformKey);
@@ -271,18 +291,25 @@ void VoodooI2CTouchscreenHIDEventDriver::forwardReport(VoodooI2CMultitouchEvent 
         OSSafeReleaseNULL(transform);
         if (!rotation_published || rotation != current_rotation) {
             current_rotation = rotation;
-            rotation_published = multitouch_interface->setProperty(kIOFBTransformKey, rotation, 8);
+            // The stylus driver has no multitouch interface
+            rotation_published = !multitouch_interface || multitouch_interface->setProperty(kIOFBTransformKey, rotation, 8);
         }
     }
-    
+}
+
+void VoodooI2CTouchscreenHIDEventDriver::forwardReport(VoodooI2CMultitouchEvent event, AbsoluteTime timestamp) {
+    if (!timer_source || !drag_timer_source || !scroll_timer_source ||
+        !multitouch_interface || !event.transducers)
+        return;
+
+    updateRotation();
+
     if (event.contact_count) {
         // Send multitouch information to the multitouch interface
 
         if (event.contact_count >= 2) {
             // Immediately cancel any outstanding click
-            timer_source->cancelTimeout();
-            drag_timer_source->cancelTimeout();
-            resetTouch();
+            cancelFingerTouch(timestamp);
 
             absolutetime_to_nanoseconds(timestamp, &last_multitouch_interaction_time);
 
@@ -301,6 +328,9 @@ void VoodooI2CTouchscreenHIDEventDriver::forwardReport(VoodooI2CMultitouchEvent 
                     multitouch_interface->handleInterruptReport(event, timestamp);
             }
         }
+    } else {
+        // The sticky fingers timer releases the contacts with an event without any
+        multitouch_interface->handleInterruptReport(event, timestamp);
     }
 }
 
@@ -339,22 +369,20 @@ bool VoodooI2CTouchscreenHIDEventDriver::handleStart(IOService* provider) {
     }
 
     active_framebuffer = getFramebuffer();
-    if (active_framebuffer) {
-        active_framebuffer->retain();
-    }
 
     return true;
 fail:
-    // The superclass has already opened the HID interface.
-    if (hid_interface) {
-        hid_interface->close(this);
-        hid_interface = NULL;
-    }
     handleStop(provider);
     return false;
 }
 
 void VoodooI2CTouchscreenHIDEventDriver::handleStop(IOService* provider) {
+    // Still open when a start failed: no report may use the timers from here on
+    if (hid_interface) {
+        hid_interface->close(this);
+        hid_interface = NULL;
+    }
+
     IOTimerEventSource** timers[] = { &timer_source, &drag_timer_source, &scroll_timer_source };
     for (unsigned int i = 0; i < 3; ++i) {
         IOTimerEventSource* timer = *timers[i];
@@ -377,24 +405,28 @@ void VoodooI2CTouchscreenHIDEventDriver::handleStop(IOService* provider) {
 }
 
 void VoodooI2CTouchscreenHIDEventDriver::scrollPosition(AbsoluteTime timestamp, VoodooI2CMultitouchEvent event) {
-    int index = 0;
-    VoodooI2CDigitiserTransducer* transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, event.transducers->getObject(index));
-    if (transducer && transducer->type == kDigitiserTransducerStylus) {
-        index = 1;
-        transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, event.transducers->getObject(index));
+    // The two fingers that touch are not always the first two transducers: a device that reports one finger at a time
+    // is sorted by contact identifier, and the others keep their last position
+    VoodooI2CDigitiserTransducer* fingers[2] = {};
+    unsigned int found = 0;
+
+    for (unsigned int index = 0; index < event.transducers->getCount() && found < 2; index++) {
+        VoodooI2CDigitiserTransducer* candidate = OSDynamicCast(VoodooI2CDigitiserTransducer, event.transducers->getObject(index));
+
+        if (candidate && candidate->type == kDigitiserTransducerFinger && candidate->tip_switch.value() &&
+            candidate->logical_max_x > 0 && candidate->logical_max_y > 0)
+            fingers[found++] = candidate;
     }
-    
-    if (!transducer || transducer->logical_max_x <= 0 || transducer->logical_max_y <= 0)
+
+    if (found < 2)
         return;
+
+    VoodooI2CDigitiserTransducer* transducer = fingers[0];
 
     IOFixed x = ((transducer->coordinates.x.value() * 1.0f) / transducer->logical_max_x) * 65535;
     IOFixed y = ((transducer->coordinates.y.value() * 1.0f) / transducer->logical_max_y) * 65535;
     
-    index++;
-    transducer = OSDynamicCast(VoodooI2CDigitiserTransducer, event.transducers->getObject(index));
-    
-    if (!transducer || transducer->logical_max_x <= 0 || transducer->logical_max_y <= 0)
-        return;
+    transducer = fingers[1];
 
     IOFixed x2 = ((transducer->coordinates.x.value() * 1.0f) / transducer->logical_max_x) * 65535;
     IOFixed y2 = ((transducer->coordinates.y.value() * 1.0f) / transducer->logical_max_y) * 65535;

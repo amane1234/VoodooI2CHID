@@ -97,6 +97,20 @@ void VoodooI2CMultitouchHIDEventDriver::handleInterruptReport(AbsoluteTime times
     if (now_ns - key_time < max_after_typing)
         return;
 
+    // A stylus report with its own report ID says nothing about the fingers. The contact count element still holds the
+    // value of the last touch report: after a two finger gesture the pen was taken for a multitouch frame and ignored.
+    if (stylus_has_own_report && report_id == stylus_report_id) {
+        handleStylusReport(timestamp, report_id);
+
+        VoodooI2CMultitouchEvent event;
+        event.contact_count = 1;
+        event.external_buttons = digitiser.external_buttons.value();
+        event.transducers = digitiser.transducers;
+
+        forwardReport(event, timestamp);
+        return;
+    }
+
     const UInt32 contact_count = digitiser.contact_count ? digitiser.contact_count->getValue() : 0;
     const UInt8 finger_count = digitiser.fingers ? digitiser.fingers->getCount() : 0;
 
@@ -232,32 +246,47 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerReport(AbsoluteTime times
         }
     }
 
-    if (digitiser.styluses && digitiser.styluses->getCount() > 0) {
-        // The stylus wrapper is the last one
-        wrapper = OSDynamicCast(VoodooI2CHIDTransducerWrapper, digitiser.wrappers->getLastObject());
+    handleStylusReport(timestamp, report_id);
+}
 
-        if (!wrapper) {
+void VoodooI2CMultitouchHIDEventDriver::handleStylusReport(AbsoluteTime timestamp, UInt32 report_id) {
+    if (!digitiser.styluses || !digitiser.styluses->getCount() || !digitiser.wrappers)
+        return;
+
+    // The stylus wrapper is the last one
+    VoodooI2CHIDTransducerWrapper* wrapper = OSDynamicCast(VoodooI2CHIDTransducerWrapper, digitiser.wrappers->getLastObject());
+
+    if (!wrapper)
+        return;
+
+    VoodooI2CDigitiserStylus* stylus = OSDynamicCast(VoodooI2CDigitiserStylus, wrapper->transducers->getObject(0));
+
+    if (stylus && collectionReportID(stylus->collection) == static_cast<SInt32>(report_id))
+        handleDigitizerTransducerReport(stylus, timestamp, report_id);
+}
+
+SInt32 VoodooI2CMultitouchHIDEventDriver::collectionReportID(IOHIDElement* collection) {
+    OSArray* children = collection ? collection->getChildElements() : nullptr;
+    IOHIDElement* element = children ? OSDynamicCast(IOHIDElement, children->getObject(0)) : nullptr;
+
+    return element ? static_cast<SInt32>(element->getReportID()) : -1;
+}
+
+void VoodooI2CMultitouchHIDEventDriver::findStylusReport() {
+    stylus_has_own_report = false;
+
+    SInt32 report_id = collectionReportID(OSDynamicCast(IOHIDElement, digitiser.styluses->getObject(0)));
+
+    if (report_id < 0)
+        return;
+
+    for (UInt32 i = 0; i < digitiser.fingers->getCount(); i++) {
+        if (collectionReportID(OSDynamicCast(IOHIDElement, digitiser.fingers->getObject(i))) == report_id)
             return;
-        }
-
-        VoodooI2CDigitiserStylus* stylus = OSDynamicCast(VoodooI2CDigitiserStylus, wrapper->transducers->getObject(0));
-
-        if (!stylus || !stylus->collection) {
-            return;
-        }
-
-        OSArray* stylus_children = stylus->collection->getChildElements();
-
-        if (!stylus_children) {
-            return;
-        }
-
-        IOHIDElement* element = OSDynamicCast(IOHIDElement, stylus_children->getObject(0));
-
-        if (element && report_id == element->getReportID()) {
-            handleDigitizerTransducerReport(stylus, timestamp, report_id);
-        }
     }
+
+    stylus_report_id = static_cast<UInt32>(report_id);
+    stylus_has_own_report = true;
 }
 
 void VoodooI2CMultitouchHIDEventDriver::cacheElements(OSArray* collections) {
@@ -384,14 +413,20 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerTransducerReport(VoodooI2
                     case kHIDUsage_Dig_SecondaryTipSwitch:
                     {
                         transducer->tip_pressure.update(element->getValue(), timestamp);
-                        transducer->pressure_physical_max = element->getPhysicalMax();
+                        // The value is in logical units. The physical maximum can be on another scale, or 0 when the
+                        // descriptor has none, which reported every pen as not pressed.
+                        transducer->pressure_physical_max = element->getLogicalMax();
                         break;
                     }
                     case kHIDUsage_Dig_XTilt:
                         transducer->tilt_orientation.x_tilt.update(element->getScaledFixedValue(kIOHIDValueScaleTypePhysical), timestamp);
+                        if (stylus)
+                            stylus_x_tilt = element->getScaledFixedValue(kIOHIDValueScaleTypePhysical);
                         break;
                     case kHIDUsage_Dig_YTilt:
                         transducer->tilt_orientation.y_tilt.update(element->getScaledFixedValue(kIOHIDValueScaleTypePhysical), timestamp);
+                        if (stylus)
+                            stylus_y_tilt = element->getScaledFixedValue(kIOHIDValueScaleTypePhysical);
                         break;
                     case kHIDUsage_Dig_Azimuth:
                         transducer->azi_alti_orientation.azimuth.update(element->getValue(), timestamp);
@@ -401,6 +436,8 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerTransducerReport(VoodooI2
                         break;
                     case kHIDUsage_Dig_Twist:
                         transducer->azi_alti_orientation.twist.update(element->getScaledFixedValue(kIOHIDValueScaleTypePhysical), timestamp);
+                        if (stylus)
+                            stylus_twist = element->getScaledFixedValue(kIOHIDValueScaleTypePhysical);
                         break;
                     case kHIDUsage_Dig_Width:
                         transducer->dimensions.width.update(element->getValue(), timestamp);
@@ -415,6 +452,7 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerTransducerReport(VoodooI2
                     case kHIDUsage_Dig_BarrelPressure:
                         if (stylus) {
                             stylus->barrel_pressure.update(element->getScaledFixedValue(kIOHIDValueScaleTypeCalibrated), timestamp);
+                            stylus_barrel_pressure = element->getScaledFixedValue(kIOHIDValueScaleTypeCalibrated);
                         }
                         break;
                     case kHIDUsage_Dig_BarrelSwitch:
@@ -523,6 +561,7 @@ bool VoodooI2CMultitouchHIDEventDriver::handleStart(IOService* provider) {
         return false;
     }
 
+    findStylusReport();
     cacheElements(digitiser.fingers);
     cacheElements(digitiser.styluses);
 
@@ -537,18 +576,25 @@ bool VoodooI2CMultitouchHIDEventDriver::handleStart(IOService* provider) {
     hid_interface->joinPMtree(this);
     registerPowerDriver(this, VoodooI2CIOPMPowerStates, kVoodooI2CIOPMNumberPowerStates);
 
+    handle_started = true;
+
     return true;
 }
 
 void VoodooI2CMultitouchHIDEventDriver::handleStop(IOService* provider) {
-    unregisterHIDPointerNotifications();
-    OSSafeReleaseNULL(attached_hid_pointer_devices);
+    handle_started = false;
 
-    if (multitouch_interface) {
-        multitouch_interface->stop(this);
-        multitouch_interface->detach(this);
-        OSSafeReleaseNULL(multitouch_interface);
+    // First silence everything that calls into the driver: power changes, reports, notifications and the timer.
+    // They use what is released below.
+    PMstop();
+
+    // Closed by willTerminate() already unless a start failed. Left open, the interface would keep calling a freed driver.
+    if (hid_interface) {
+        hid_interface->close(this);
+        hid_interface = NULL;
     }
+
+    unregisterHIDPointerNotifications();
 
     if (sticky_timer) {
         sticky_timer->cancelTimeout();
@@ -567,13 +613,17 @@ void VoodooI2CMultitouchHIDEventDriver::handleStop(IOService* provider) {
 
     OSSafeReleaseNULL(work_loop);
 
+    if (multitouch_interface) {
+        multitouch_interface->stop(this);
+        multitouch_interface->detach(this);
+        OSSafeReleaseNULL(multitouch_interface);
+    }
+
     releaseLayouts();
     OSSafeReleaseNULL(digitiser.transducers);
     OSSafeReleaseNULL(digitiser.wrappers);
     OSSafeReleaseNULL(digitiser.styluses);
     OSSafeReleaseNULL(digitiser.fingers);
-
-    PMstop();
 
     super::handleStop(provider);
 }
@@ -581,6 +631,26 @@ void VoodooI2CMultitouchHIDEventDriver::handleStop(IOService* provider) {
 UInt32 VoodooI2CMultitouchHIDEventDriver::parseElementPhysicalMax(IOHIDElement* element) {
     // The unit exponent and the scaling to 0.01 mm units are in VoodooI2CHIDMultitouchCore (Rust)
     return i2chid_mt_physical_max(element->getPhysicalMax(), element->getUnitExponent(), element->getUnit());
+}
+
+void VoodooI2CMultitouchHIDEventDriver::parseConfigurationElement(IOHIDElement* element) {
+    if (!element || element->getUsagePage() != kHIDPage_Digitizer)
+        return;
+
+    switch (element->getUsage()) {
+        case kHIDUsage_Dig_DeviceMode:
+            digitiser.input_mode = element;
+            break;
+        // Function switch report (Windows PTP): surface switch 0x57, button switch 0x58
+        case 0x57:
+            digitiser.surface_switch = element;
+            break;
+        case 0x58:
+            digitiser.button_switch = element;
+            break;
+        default:
+            break;
+    }
 }
 
 IOReturn VoodooI2CMultitouchHIDEventDriver::parseDigitizerElement(IOHIDElement* digitiser_element) {
@@ -603,23 +673,11 @@ IOReturn VoodooI2CMultitouchHIDEventDriver::parseDigitizerElement(IOHIDElement* 
                 if (!sub_array)
                     continue;
 
-                for (UInt32 j = 0; j < sub_array->getCount(); j++) {
-                    IOHIDElement* sub_element = OSDynamicCast(IOHIDElement, sub_array->getObject(j));
-
-                    if (!sub_element)
-                        continue;
-
-                    if (sub_element->conformsTo(kHIDPage_Digitizer, kHIDUsage_Dig_DeviceMode)) {
-                        digitiser.input_mode = sub_element;
-                    }
-                    // Function switch report (Windows PTP): surface switch 0x57, button switch 0x58
-                    else if (sub_element->getUsagePage() == kHIDPage_Digitizer && sub_element->getUsage() == 0x57) {
-                        digitiser.surface_switch = sub_element;
-                    }
-                    else if (sub_element->getUsagePage() == kHIDPage_Digitizer && sub_element->getUsage() == 0x58) {
-                        digitiser.button_switch = sub_element;
-                    }
-                }
+                for (UInt32 j = 0; j < sub_array->getCount(); j++)
+                    parseConfigurationElement(OSDynamicCast(IOHIDElement, sub_array->getObject(j)));
+            } else {
+                // The finger collection around these is customary, not required
+                parseConfigurationElement(element);
             }
         }
 
@@ -764,15 +822,21 @@ IOReturn VoodooI2CMultitouchHIDEventDriver::parseElements(UInt32 usage) {
         return kIOReturnNoMemory;
 
     // A stylus-only digitiser has no finger collections: the finger bookkeeping below would divide by zero
-    if (digitiser.contact_count_maximum && digitiser.fingers->getCount()) {
-        UInt8 contact_count_maximum = getElementValue(digitiser.contact_count_maximum);
+    if (digitiser.fingers->getCount()) {
+        UInt8 contact_count_maximum = digitiser.contact_count_maximum ? getElementValue(digitiser.contact_count_maximum) : 0;
 
-        if (!contact_count_maximum)
-            IOLog("%s::%s Device reported a maximum contact count of 0, no finger will be reported\n", getName(), name);
+        // The feature is optional, and some devices answer 0 or not at all. Like Linux hid-multitouch, take the logical
+        // maximum then, or at least the fingers that fit into one report; without a transducer the device was dead.
+        if (!contact_count_maximum) {
+            const UInt32 logical_max = digitiser.contact_count_maximum ? digitiser.contact_count_maximum->getLogicalMax() : 0;
+
+            contact_count_maximum = min(max(logical_max, digitiser.fingers->getCount()), kMaxAssumedContacts);
+            IOLog("%s::%s Device reported no maximum contact count, assuming %d\n", getName(), name, contact_count_maximum);
+        }
 
         // Check if maximum contact count divides by digitiser finger count
         if (contact_count_maximum % digitiser.fingers->getCount() != 0) {
-            IOLog("%s::%s Unknown digitiser type: got %d finger collections and a %d maximum contact count, ignoring extra fingers\n", getName(), name, digitiser.fingers->getCount(), contact_count_maximum);
+            IOLog("%s::%s Unusual digitiser type: got %d finger collections and a %d maximum contact count\n", getName(), name, digitiser.fingers->getCount(), contact_count_maximum);
 
             // Remove extra fingers from digitiser's finger array if necessary
             if (contact_count_maximum < digitiser.fingers->getCount()) {
@@ -781,7 +845,8 @@ IOReturn VoodooI2CMultitouchHIDEventDriver::parseElements(UInt32 usage) {
             }
         }
 
-        int wrapper_count = contact_count_maximum / digitiser.fingers->getCount();
+        // Rounded up: with 5 contacts in reports of 2 the last report of the frame carries one finger
+        int wrapper_count = (contact_count_maximum + digitiser.fingers->getCount() - 1) / digitiser.fingers->getCount();
 
         for (int i = 0; i < wrapper_count; i++) {
             VoodooI2CHIDTransducerWrapper* wrapper = VoodooI2CHIDTransducerWrapper::wrapper();
@@ -872,7 +937,7 @@ IOReturn VoodooI2CMultitouchHIDEventDriver::publishMultitouchInterface() {
     multitouch_interface->setProperty(kIOHIDProductIDKey, getProductID(), 32);
     multitouch_interface->setProperty(kIOHIDDisplayIntegratedKey, kOSBooleanFalse);
 
-    multitouch_interface->registerService();
+    // start() registers it, when the dimensions are known
 
     return kIOReturnSuccess;
 
@@ -932,8 +997,12 @@ IOReturn VoodooI2CMultitouchHIDEventDriver::setPowerState(unsigned long whichSta
 }
 
 bool VoodooI2CMultitouchHIDEventDriver::start(IOService* provider) {
-    if (!super::start(provider))
+    if (!super::start(provider)) {
+        // It can also fail after handleStart() has succeeded, and does not call stop() then either
+        if (handle_started)
+            super::stop(provider);
         return false;
+    }
 
     // super::start() has already run handleStart(). The framework does not call stop() for a start()
     // that returns false, so undo it ourselves (stop -> handleStop) if anything below fails.
@@ -983,6 +1052,12 @@ bool VoodooI2CMultitouchHIDEventDriver::start(IOService* provider) {
 
     if (quietTimeAfterTyping != NULL)
         max_after_typing = quietTimeAfterTyping->unsigned64BitValue() * 1000000;
+
+    // Only now: matching runs on another thread, and an engine copies the logical and physical dimensions when it
+    // starts. Registered before parseElements() it could see them as 0, and it would have stayed attached to the
+    // interface of a driver that failed to start.
+    if (multitouch_interface)
+        multitouch_interface->registerService();
 
     return true;
 }
@@ -1094,8 +1169,10 @@ void VoodooI2CMultitouchHIDEventDriver::registerHIDPointerNotifications() {
             OSSafeReleaseNULL(interface_protocol);
 
             // Register for future services
-            usb_hid_publish_notify = addMatchingNotification(gIOFirstPublishNotification, matchingDictionary, notificationHandler, this, NULL, 10000);
-            usb_hid_terminate_notify = addMatchingNotification(gIOTerminatedNotification, matchingDictionary, notificationHandler, this, NULL, 10000);
+            // Not on first publish: the handler looks at the HID driver on top of the interface, and that is attached
+            // only when matching is done
+            usb_hid_publish_notify = addMatchingNotification(gIOFirstMatchNotification, matchingDictionary, notificationHandler, this, reinterpret_cast<void*>(kUSBPointerAttached), 10000);
+            usb_hid_terminate_notify = addMatchingNotification(gIOTerminatedNotification, matchingDictionary, notificationHandler, this, reinterpret_cast<void*>(kUSBPointerDetached), 10000);
 
             OSSafeReleaseNULL(matchingDictionary);
         }
@@ -1113,8 +1190,8 @@ void VoodooI2CMultitouchHIDEventDriver::registerHIDPointerNotifications() {
             addMatchingProperty(matchingDictionary, kIOHIDVirtualHIDevice, kOSBooleanFalse);
 
             // Register for future services
-            bluetooth_hid_publish_notify = addMatchingNotification(gIOFirstPublishNotification, matchingDictionary, notificationHandler, this, NULL, 10000);
-            bluetooth_hid_terminate_notify = addMatchingNotification(gIOTerminatedNotification, matchingDictionary, notificationHandler, this, NULL, 10000);
+            bluetooth_hid_publish_notify = addMatchingNotification(gIOFirstPublishNotification, matchingDictionary, notificationHandler, this, reinterpret_cast<void*>(kBluetoothPointerAttached), 10000);
+            bluetooth_hid_terminate_notify = addMatchingNotification(gIOTerminatedNotification, matchingDictionary, notificationHandler, this, reinterpret_cast<void*>(kBluetoothPointerDetached), 10000);
 
             OSSafeReleaseNULL(matchingDictionary);
         }
@@ -1147,7 +1224,9 @@ void VoodooI2CMultitouchHIDEventDriver::unregisterHIDPointerNotifications() {
     OSSafeReleaseNULL(attached_hid_pointer_devices);
 }
 
-void VoodooI2CMultitouchHIDEventDriver::notificationHIDAttachedHandlerGated(IOService * newService, IONotifier * notifier) {
+void VoodooI2CMultitouchHIDEventDriver::notificationHIDAttachedHandlerGated(IOService * newService, void * refCon) {
+    const uintptr_t event = reinterpret_cast<uintptr_t>(refCon);
+
     // The set is released in handleStop(); a late notification must not touch it
     if (!attached_hid_pointer_devices)
         return;
@@ -1157,7 +1236,7 @@ void VoodooI2CMultitouchHIDEventDriver::notificationHIDAttachedHandlerGated(IOSe
     memset(path, 0, sizeof(path));
     newService->getPath(path, &len, gIOServicePlane);
 
-    if (notifier == usb_hid_publish_notify) {
+    if (event == kUSBPointerAttached) {
         IORegistryEntry* hid_child = OSDynamicCast(IORegistryEntry, newService->getChildEntry(gIOServicePlane));
 
         if (!hid_child)
@@ -1178,12 +1257,12 @@ void VoodooI2CMultitouchHIDEventDriver::notificationHIDAttachedHandlerGated(IOSe
         }
     }
 
-    if (notifier == usb_hid_terminate_notify) {
+    if (event == kUSBPointerDetached) {
         attached_hid_pointer_devices->removeObject(newService);
         IOLog("%s: USB pointer HID device terminated: %s, # devices: %d\n", getName(), path, attached_hid_pointer_devices->getCount());
     }
     
-    if (notifier == bluetooth_hid_publish_notify) {
+    if (event == kBluetoothPointerAttached) {
         // Filter on specific CoD (Class of Device) bluetooth devices only
         OSNumber* propDeviceClass = OSDynamicCast(OSNumber, newService->getProperty("ClassOfDevice"));
         
@@ -1212,19 +1291,19 @@ void VoodooI2CMultitouchHIDEventDriver::notificationHIDAttachedHandlerGated(IOSe
         }
     }
     
-    if (notifier == bluetooth_hid_terminate_notify) {
+    if (event == kBluetoothPointerDetached) {
         attached_hid_pointer_devices->removeObject(newService);
         IOLog("%s: Bluetooth pointer HID device terminated: %s, # devices: %d\n", getName(), path, attached_hid_pointer_devices->getCount());
     }
     
-    if (notifier == usb_hid_publish_notify || notifier == bluetooth_hid_publish_notify) {
+    if (event == kUSBPointerAttached || event == kBluetoothPointerAttached) {
         if (ignore_mouse && attached_hid_pointer_devices->getCount() > 0) {
             // One or more USB or Bluetooth pointer devices attached, disable trackpad
             ignore_all = true;
         }
     }
     
-    if (notifier == usb_hid_terminate_notify || notifier == bluetooth_hid_terminate_notify) {
+    if (event == kUSBPointerDetached || event == kBluetoothPointerDetached) {
         if (ignore_mouse && attached_hid_pointer_devices->getCount() == 0) {
             // No USB or bluetooth pointer devices attached, re-enable trackpad
             ignore_all = false;
@@ -1240,7 +1319,7 @@ bool VoodooI2CMultitouchHIDEventDriver::notificationHIDAttachedHandler(void * re
     command_gate->runAction(OSMemberFunctionCast(
                             IOCommandGate::Action, this,
                             &VoodooI2CMultitouchHIDEventDriver::notificationHIDAttachedHandlerGated),
-                            newService, notifier);
+                            newService, refCon);
 
     return true;
 }

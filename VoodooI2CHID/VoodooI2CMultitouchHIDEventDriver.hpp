@@ -279,6 +279,12 @@ class EXPORT VoodooI2CMultitouchHIDEventDriver : public IOHIDEventService {
     VoodooI2CMultitouchInterface* multitouch_interface;
     bool should_have_interface = true;
 
+    // The stylus values in full: the transducer keeps 16 bits, which cuts an IOFixed down to its fraction
+    IOFixed stylus_x_tilt = 0;
+    IOFixed stylus_y_tilt = 0;
+    IOFixed stylus_twist = 0;
+    IOFixed stylus_barrel_pressure = 0;
+
     virtual void forwardReport(VoodooI2CMultitouchEvent event, AbsoluteTime timestamp);
     
     /* Parses all matched elements
@@ -291,7 +297,36 @@ class EXPORT VoodooI2CMultitouchHIDEventDriver : public IOHIDEventService {
     virtual IOReturn parseElements(UInt32 usage);
 
  private:
+    // Transducers for a device that does not say how many contacts it supports; VoodooInput takes up to 10
+    static constexpr unsigned int kMaxAssumedContacts = 10;
+
+    // refCon of the pointer device notifications. The handler already runs for the devices that are present while
+    // addMatchingNotification() has not returned the notifier yet, so it cannot tell them apart by the notifier.
+    enum : uintptr_t {
+        kUSBPointerAttached = 1,
+        kUSBPointerDetached,
+        kBluetoothPointerAttached,
+        kBluetoothPointerDetached
+    };
+
     SInt32 absolute_axis_removal_percentage = 15;
+
+    bool handle_started = false;            // handleStart() succeeded and handleStop() has not run
+
+    bool stylus_has_own_report = false;     // the stylus does not share its report ID with a finger
+    UInt32 stylus_report_id = 0;
+
+    /* Updates the stylus transducer if the report is the one that carries it */
+    void handleStylusReport(AbsoluteTime timestamp, UInt32 report_id);
+
+    /* Sets stylus_has_own_report and stylus_report_id from the parsed collections */
+    void findStylusReport();
+
+    /* The report ID of the first element in a collection, -1 if it is empty */
+    static SInt32 collectionReportID(IOHIDElement* collection);
+
+    /* Remembers an input mode or function switch element of the Device Configuration collection */
+    void parseConfigurationElement(IOHIDElement* element);
     
     bool ignore_all;
     bool ignore_mouse = false;
@@ -336,9 +371,9 @@ class EXPORT VoodooI2CMultitouchHIDEventDriver : public IOHIDEventService {
     /*
      * IOServiceMatchingNotificationHandler (gated) to receive notification of addMatchingNotification registrations
      * @newService IOService object matching the criteria for the addMatchingNotification registration
-     * @notifier IONotifier object for the notification registration
+     * @refCon Which notification it is (kUSBPointerAttached, ...)
      */
-    void notificationHIDAttachedHandlerGated(IOService * newService, IONotifier * notifier);
+    void notificationHIDAttachedHandlerGated(IOService * newService, void * refCon);
     
     /*
      * IOServiceMatchingNotificationHandler to receive notification of addMatchingNotification registrations

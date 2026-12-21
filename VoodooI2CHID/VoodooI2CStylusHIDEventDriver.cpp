@@ -30,9 +30,13 @@ void VoodooI2CStylusHIDEventDriver::handleInterruptReport(AbsoluteTime timestamp
     
     handleDigitizerReport(timestamp, report_id);
     
+    // Nothing else does it here: only the touchscreen driver forwards its reports
+    updateRotation();
+
     VoodooI2CMultitouchEvent event;
 
     event.contact_count = 1;
+    event.external_buttons = 0;
     event.transducers = digitiser.transducers;
     
     checkStylus(timestamp, event);
