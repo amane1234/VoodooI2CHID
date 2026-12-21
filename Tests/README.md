@@ -57,3 +57,4 @@ The GitHub Actions workflow `.github/workflows/tests.yml` runs both on every pus
 
 - **Quirks of Linux i2c-hid.** `BAD_INPUT_SIZE` (a length field below 2 or above the buffer makes the core take the whole read, as Linux does), `NO_WAKEUP_AFTER_RESET` and `RE_POWER_ON` (the latter is applied by `VoodooI2CHIDDevice.cpp`, not by the core), and the table entries that go with them.
 - **SET_POWER(ON) after the RESET** (Linux `i2c_hid_finish_hwreset()`), unless the device has `NO_WAKEUP_AFTER_RESET`.
+- **The polling fallback resumes after sleep** (`fallback_wanted`), until an interrupt shows that the pin works. The original stopped it on sleep and never started it again.
