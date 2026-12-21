@@ -320,8 +320,24 @@ VoodooI2CHIDDevice* VoodooI2CHIDDevice::probe(IOService* provider, SInt32* score
     return this;
 }
 
-void VoodooI2CHIDDevice::releaseResources() {
+IOReturn VoodooI2CHIDDevice::teardownGated() {
     i2chid_core_teardown(&core);
+
+    // An input read may be waiting in the controller with the gate open. It uses api and the buffers, which are
+    // released next, so let it finish; the controller's own timeout bounds it.
+    for (int i = 0; core.input_read_active && i < 200; i++) {
+        AbsoluteTime deadline;
+        clock_interval_to_deadline(10, kMillisecondScale, &deadline);
+        command_gate->commandSleep(&core.input_read_active, deadline, THREAD_UNINT);
+    }
+    return kIOReturnSuccess;
+}
+
+void VoodooI2CHIDDevice::releaseResources() {
+    // On the gate, so that no interrupt or timer handler is in the middle of the core; runAction() fails without
+    // running anything if the gate never made it onto the work loop
+    if (!command_gate || command_gate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &VoodooI2CHIDDevice::teardownGated)) != kIOReturnSuccess)
+        i2chid_core_teardown(&core);
 
     if (interrupt_simulator) {
         if (interrupt_simulator->getWorkLoop())
@@ -476,10 +492,6 @@ bool VoodooI2CHIDDevice::handleStart(IOService* provider) {
         return false;
     }
 
-    // releaseResources also runs on early startup failures.
-    acpi_device->retain();
-    api->retain();
-
     work_loop = getWorkLoop();
 
     if (!work_loop) {
@@ -566,6 +578,11 @@ exit:
 }
 
 bool VoodooI2CHIDDevice::start(IOService* provider) {
+    // probe() only borrowed these. IOHIDDevice::start() calls stop() for every failure, also those before
+    // handleStart(), and stop() releases them.
+    acpi_device->retain();
+    api->retain();
+
     if (!super::start(provider))
         return false;
 

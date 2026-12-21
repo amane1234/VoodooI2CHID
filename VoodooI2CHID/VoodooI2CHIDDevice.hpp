@@ -234,6 +234,7 @@ class EXPORT VoodooI2CHIDDevice : public IOHIDDevice {
     i2chid_core core;
     static const struct i2chid_ops core_ops;
     void syncCore();
+    IOReturn teardownGated();
     const uint8_t* last_report = nullptr;   // where the last read_input() put the report
     IOReturn getReportGated(IOMemoryDescriptor* report, IOHIDReportType type, IOOptionBits options);
     IOReturn setReportGated(IOMemoryDescriptor* report, IOHIDReportType type, IOOptionBits options);
