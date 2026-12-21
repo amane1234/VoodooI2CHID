@@ -69,8 +69,11 @@ VoodooI2CSensor* VoodooI2CDeviceOrientationSensor::withElement(IOHIDElement* sen
         !(attached = sensor->attach(event_driver)) ||
         !sensor->start(event_driver)) {
         // An attached sensor stays in the registry (which holds its own reference) unless detached
-        if (attached)
+        if (attached) {
+            // start() can fail after it joined the power tree
+            sensor->stop(event_driver);
             sensor->detach(event_driver);
+        }
         OSSafeReleaseNULL(sensor);
     }
 

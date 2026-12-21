@@ -56,7 +56,8 @@ class EXPORT VoodooI2CSensor : public IOService {
     IOHIDElement* reporting_state;
     UInt32 current_reporting_state;
 
-    static SInt32 findPropertyIndex(IOHIDElement* element, UInt16 usage);
+    /* The value that selects a usage in a named array property, -1 if there is no such usage */
+    static SInt32 findPropertyValue(IOHIDElement* element, UInt16 usage);
     UInt32 getElementValue(IOHIDElement* element);
     void setElementValue(IOHIDElement* element, UInt32 value);
 };

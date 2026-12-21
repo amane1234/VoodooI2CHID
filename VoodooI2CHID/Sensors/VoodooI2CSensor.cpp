@@ -13,9 +13,9 @@
 OSDefineMetaClassAndStructors(VoodooI2CSensor, IOService);
 
 IOReturn VoodooI2CSensor::changeState(IOHIDElement* state_element, UInt16 state_usage) {
-    SInt32 index = findPropertyIndex(state_element, state_usage);
+    SInt32 value = findPropertyValue(state_element, state_usage);
     
-    if (index < 0)
+    if (value < 0)
         return kIOReturnError;
 
     OSArray* children = state_element->getChildElements();
@@ -26,18 +26,23 @@ IOReturn VoodooI2CSensor::changeState(IOHIDElement* state_element, UInt16 state_
     if (!actual_element)
         return kIOReturnError;
 
-    actual_element->setValue(index);
+    actual_element->setValue(value);
     
     return kIOReturnSuccess;
 }
 
-SInt32 VoodooI2CSensor::findPropertyIndex(IOHIDElement* element, UInt16 usage) {
+SInt32 VoodooI2CSensor::findPropertyValue(IOHIDElement* element, UInt16 usage) {
     if (!element)
         return -1;
     OSArray* children = element->getChildElements();
     if (!children)
         return -1;
     IOHIDElement* child;
+
+    // The first child is the array the selectors after it belong to. The value of a selector starts at the logical
+    // minimum of the array, which is 1 on some sensor hubs (Linux hid-sensor-trigger does the same).
+    IOHIDElement* array = OSDynamicCast(IOHIDElement, children->getObject(0));
+    const SInt32 first_value = array ? static_cast<SInt32>(array->getLogicalMin()) : 0;
 
     for (unsigned int i = 1; i < children->getCount(); i++) {
         child = OSDynamicCast(IOHIDElement, children->getObject(i));
@@ -46,7 +51,7 @@ SInt32 VoodooI2CSensor::findPropertyIndex(IOHIDElement* element, UInt16 usage) {
             continue;
         
         if (child->conformsTo(kHIDPage_Sensor, usage))
-            return i - 1;
+            return first_value + static_cast<SInt32>(i) - 1;
     }
 
     return -1;
@@ -77,7 +82,8 @@ void VoodooI2CSensor::setElementValue(IOHIDElement* updated_element, UInt32 valu
     bool manufacturer_already_done = false;
     bool model_already_done = false;
     
-    if (!buffer->appendByte(updated_element->getReportID(), 1)) {
+    // Reports of a device without report IDs do not start with one
+    if (updated_element->getReportID() && !buffer->appendByte(updated_element->getReportID(), 1)) {
         buffer->release();
         return;
     }
@@ -112,15 +118,15 @@ void VoodooI2CSensor::setElementValue(IOHIDElement* updated_element, UInt32 valu
                 model_already_done = true;
         }
         
-        if (element_to_use->getType() != kIOHIDElementTypeFeature)
+        if (element_to_use->getType() != kIOHIDElementTypeFeature || element_to_use->getReportID() != updated_element->getReportID())
             continue;
         
         SInt32 current_value = 0;
         if (child->conformsTo(kHIDPage_Sensor, kHIDUsage_Snsr_Property_ReportingState))
-            current_value = findPropertyIndex(child, current_reporting_state);
+            current_value = findPropertyValue(child, current_reporting_state);
 
         if (child->conformsTo(kHIDPage_Sensor, kHIDUsage_Snsr_Property_PowerState))
-            current_value = findPropertyIndex(child, current_power_state);
+            current_value = findPropertyValue(child, current_power_state);
 
         if (current_value < 0 && updated_element != element_to_use) {
             buffer->release();
@@ -199,6 +205,9 @@ bool VoodooI2CSensor::start(IOService* provider) {
     
     current_reporting_state = kHIDUsage_Snsr_Property_ReportingState_ThresholdEvents;
 
+    // Otherwise the first sleep is taken for one that already happened
+    awake = true;
+
     PMinit();
     provider->joinPMtree(this);
     registerPowerDriver(this, VoodooI2CIOPMPowerStates, kVoodooI2CIOPMNumberPowerStates);
@@ -274,8 +283,11 @@ VoodooI2CSensor* VoodooI2CSensor::withElement(IOHIDElement* sensor_element, IOSe
         !(attached = sensor->attach(event_driver)) ||
         !sensor->start(event_driver)) {
         // An attached sensor stays in the registry (which holds its own reference) unless detached
-        if (attached)
+        if (attached) {
+            // start() can fail after it joined the power tree
+            sensor->stop(event_driver);
             sensor->detach(event_driver);
+        }
         OSSafeReleaseNULL(sensor);
     }
 

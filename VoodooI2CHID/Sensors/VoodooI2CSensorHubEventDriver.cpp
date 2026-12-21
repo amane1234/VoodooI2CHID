@@ -113,9 +113,9 @@ void VoodooI2CSensorHubEventDriver::releaseSensors() {
 }
 
 void VoodooI2CSensorHubEventDriver::handleStop(IOService* provider) {
-    releaseSensors();
-
     PMstop();
+
+    releaseSensors();
     
     super::handleStop(provider);
 }
@@ -130,6 +130,9 @@ bool VoodooI2CSensorHubEventDriver::willTerminate(IOService* provider, IOOptionB
 
 IOReturn VoodooI2CSensorHubEventDriver::parseSensorParent(IOHIDElement* parent) {
     OSArray* children = parent->getChildElements();
+
+    if (!children)
+        return kIOReturnNoDevice;
 
     VoodooI2CSensor* sensor = NULL;
 
