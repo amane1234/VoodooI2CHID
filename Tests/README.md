@@ -2,7 +2,7 @@
 
 Two parts of `VoodooI2CHIDDevice` are plain C, so the kext and these host tests compile the same code:
 
-- `VoodooI2CHID/VoodooI2CHIDProtocol.h`: the wire protocol (below).
+- `VoodooI2CHID/VoodooI2CHIDProtocol.h`: the wire protocol (below). The kext uses its Rust implementation; `make test` compiles the original C++ of `ProtocolReference.h`.
 - `VoodooI2CHID/VoodooI2CHIDCore.h/.c`: the device life cycle: RESET and its 12 s acknowledgement wait, power transitions with the quirks, the interrupt/polling switch and the APIC polling fallback, the input report read (generation check, change detection, delivery). It reaches the system only through `struct i2chid_ops`; `VoodooI2CHIDDevice.cpp` is the IOKit side that supplies those callbacks.
 
 Tests of the core:
@@ -50,6 +50,8 @@ libFuzzer needs clang with its runtime: on Linux `clang` and `libclang-rt-dev` (
 `VoodooI2CHIDCoreRust/` is `VoodooI2CHIDCore.c` ported to Rust with the same C ABI; the kext links it. `make -C Tests test-rust` runs `HIDCoreTests.c`, `HIDDiff.cpp` and the `fuzz_core` replay against the Rust object instead of the C file, so the C file remains the reference. It needs a Rust toolchain.
 
 The GitHub Actions workflow `.github/workflows/tests.yml` runs both on every push.
+
+`test-rust` also runs `proto_diff` (the wire protocol), `touch_diff` (random touchscreen and stylus frames through the old and the new gesture code, requiring the same events and timer calls in the same order) and `sensor_diff`. See [VoodooI2CHIDCoreRust](../VoodooI2CHIDCoreRust/README.md#other-modules).
 
 ## Where the C and Rust cores deliberately differ from the original C++
 
