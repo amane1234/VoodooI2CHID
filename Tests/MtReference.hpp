@@ -138,6 +138,53 @@ static Frame frame(UInt32 element_value, UInt32 logical_max, UInt32 fingers) {
     return {contact_count_maximum, fingers, wrapper_count};
 }
 
+// The usage switch of handleDigitizerTransducerReport(): which case a usage page and usage ran
+static const char* transducer_case(UInt32 usage_page, UInt32 usage) {
+    switch (usage_page) {
+        case 0x01: // kHIDPage_GenericDesktop
+            switch (usage) {
+                case 0x30: return "X";
+                case 0x31: return "Y";
+                case 0x32: return "Z";
+            }
+            break;
+        case 0x09: // kHIDPage_Button
+            return "BUTTON";
+        case 0x0D: // kHIDPage_Digitizer
+            switch (usage) {
+                case 0x38: // TransducerIndex
+                case 0x51: // ContactIdentifier
+                    return "IDENTIFIER";
+                case 0x33: // Touch
+                case 0x42: // TipSwitch
+                    return "TIP_SWITCH";
+                case 0x32: return "IN_RANGE";
+                case 0x47: // Confidence (TouchValid)
+                case 0x36: // Quality
+                    return "CONFIDENCE";
+                case 0x30: // TipPressure
+                case 0x43: // SecondaryTipSwitch
+                    return "PRESSURE";
+                case 0x3D: return "X_TILT";
+                case 0x3E: return "Y_TILT";
+                case 0x3F: return "AZIMUTH";
+                case 0x40: return "ALTITUDE";
+                case 0x41: return "TWIST";
+                case 0x48: return "WIDTH";
+                case 0x49: return "HEIGHT";
+                case 0x37: return "DATA_VALID";
+                case 0x31: return "BARREL_PRESSURE";
+                case 0x44: return "BARREL_SWITCH";
+                case 0x3B: return "BATTERY";
+                case 0x45: return "ERASER";
+                case 0x3C: return "INVERT";
+                default: break;
+            }
+            break;
+    }
+    return "NONE";
+}
+
 // handleDigitizerReport()
 static UInt8 wrapper_index(UInt8 first_identifier, UInt8 finger_count) {
     return (first_identifier + finger_count) / finger_count - 1;

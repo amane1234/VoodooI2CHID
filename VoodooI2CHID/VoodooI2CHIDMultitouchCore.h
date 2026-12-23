@@ -61,6 +61,35 @@ int i2chid_mt_button_target(uint32_t usage, uint32_t* bit);
 /* current with bit set (value != 0) or cleared, as a 16-bit value; a bit above 31 changes nothing */
 uint16_t i2chid_mt_button_apply(uint16_t current, uint32_t bit, uint32_t value);
 
+/* What an element of a transducer collection reports, by its usage page and usage */
+enum {
+    I2CHID_MT_FIELD_NONE,
+    I2CHID_MT_FIELD_X,
+    I2CHID_MT_FIELD_Y,
+    I2CHID_MT_FIELD_Z,
+    I2CHID_MT_FIELD_BUTTON,
+    I2CHID_MT_FIELD_IDENTIFIER,
+    I2CHID_MT_FIELD_TIP_SWITCH,
+    I2CHID_MT_FIELD_IN_RANGE,
+    I2CHID_MT_FIELD_CONFIDENCE,
+    I2CHID_MT_FIELD_PRESSURE,
+    I2CHID_MT_FIELD_X_TILT,
+    I2CHID_MT_FIELD_Y_TILT,
+    I2CHID_MT_FIELD_AZIMUTH,
+    I2CHID_MT_FIELD_ALTITUDE,
+    I2CHID_MT_FIELD_TWIST,
+    I2CHID_MT_FIELD_WIDTH,
+    I2CHID_MT_FIELD_HEIGHT,
+    I2CHID_MT_FIELD_DATA_VALID,
+    I2CHID_MT_FIELD_BARREL_PRESSURE,
+    I2CHID_MT_FIELD_BARREL_SWITCH,
+    I2CHID_MT_FIELD_BATTERY,
+    I2CHID_MT_FIELD_ERASER,
+    I2CHID_MT_FIELD_INVERT,
+};
+
+uint32_t i2chid_mt_field(uint32_t usage_page, uint32_t usage);
+
 #ifdef __cplusplus
 }
 #endif

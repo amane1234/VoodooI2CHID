@@ -365,120 +365,100 @@ void VoodooI2CMultitouchHIDEventDriver::handleDigitizerTransducerReport(VoodooI2
         usage_page = cached ? cached->page : element->getUsagePage();
         usage = cached ? cached->usage : element->getUsage();
 
-        switch (usage_page) {
-            case kHIDPage_GenericDesktop:
-                switch (usage) {
-                    case kHIDUsage_GD_X:
-                    {
-                        transducer->coordinates.x.update(element->getValue(), timestamp);
-                        transducer->logical_max_x = element->getLogicalMax();
-                        break;
-                    }
-                    case kHIDUsage_GD_Y:
-                    {
-                        transducer->coordinates.y.update(element->getValue(), timestamp);
-                        transducer->logical_max_y = element->getLogicalMax();
-                        break;
-                    }
-                    case kHIDUsage_GD_Z:
-                    {
-                        transducer->coordinates.z.update(element->getValue(), timestamp);
-                        transducer->logical_max_z = element->getLogicalMax();
-                        break;
-                    }
-                }
+        // Which field the usage stands for is decided in Rust (VoodooI2CHIDMultitouchCore.h)
+        switch (i2chid_mt_field(usage_page, usage)) {
+            case I2CHID_MT_FIELD_X:
+                transducer->coordinates.x.update(element->getValue(), timestamp);
+                transducer->logical_max_x = element->getLogicalMax();
                 break;
-            case kHIDPage_Button:
+            case I2CHID_MT_FIELD_Y:
+                transducer->coordinates.y.update(element->getValue(), timestamp);
+                transducer->logical_max_y = element->getLogicalMax();
+                break;
+            case I2CHID_MT_FIELD_Z:
+                transducer->coordinates.z.update(element->getValue(), timestamp);
+                transducer->logical_max_z = element->getLogicalMax();
+                break;
+            case I2CHID_MT_FIELD_BUTTON:
                 setButtonStateForUsage(transducer, usage, element->getValue(), timestamp);
                 break;
-            case kHIDPage_Digitizer:
-                switch (usage) {
-                    case kHIDUsage_Dig_TransducerIndex:
-                    case kHIDUsage_Dig_ContactIdentifier:
-                        transducer->secondary_id = element->getValue();
-                        break;
-                    case kHIDUsage_Dig_Touch:
-                    case kHIDUsage_Dig_TipSwitch:
-                        setButtonState(&transducer->tip_switch, 0, element->getValue(), timestamp);
-                        break;
-                    case kHIDUsage_Dig_InRange:
-                        transducer->in_range = element->getValue() != 0;
-                        break;
-                    case kHIDUsage_Dig_Confidence:
-                    case kHIDUsage_Dig_Quality:
-                        transducer->confidence.update(element->getValue(), timestamp);
-                        has_confidence = true;
-                        break;
-                    case kHIDUsage_Dig_TipPressure:
-                    case kHIDUsage_Dig_SecondaryTipSwitch:
-                    {
-                        transducer->tip_pressure.update(element->getValue(), timestamp);
-                        // The value is in logical units. The physical maximum can be on another scale, or 0 when the
-                        // descriptor has none, which reported every pen as not pressed.
-                        transducer->pressure_physical_max = element->getLogicalMax();
-                        break;
-                    }
-                    case kHIDUsage_Dig_XTilt:
-                        transducer->tilt_orientation.x_tilt.update(element->getScaledFixedValue(kIOHIDValueScaleTypePhysical), timestamp);
-                        if (stylus)
-                            stylus_x_tilt = element->getScaledFixedValue(kIOHIDValueScaleTypePhysical);
-                        break;
-                    case kHIDUsage_Dig_YTilt:
-                        transducer->tilt_orientation.y_tilt.update(element->getScaledFixedValue(kIOHIDValueScaleTypePhysical), timestamp);
-                        if (stylus)
-                            stylus_y_tilt = element->getScaledFixedValue(kIOHIDValueScaleTypePhysical);
-                        break;
-                    case kHIDUsage_Dig_Azimuth:
-                        transducer->azi_alti_orientation.azimuth.update(element->getValue(), timestamp);
-                        break;
-                    case kHIDUsage_Dig_Altitude:
-                        transducer->azi_alti_orientation.altitude.update(element->getValue(), timestamp);
-                        break;
-                    case kHIDUsage_Dig_Twist:
-                        transducer->azi_alti_orientation.twist.update(element->getScaledFixedValue(kIOHIDValueScaleTypePhysical), timestamp);
-                        if (stylus)
-                            stylus_twist = element->getScaledFixedValue(kIOHIDValueScaleTypePhysical);
-                        break;
-                    case kHIDUsage_Dig_Width:
-                        transducer->dimensions.width.update(element->getValue(), timestamp);
-                        break;
-                    case kHIDUsage_Dig_Height:
-                        transducer->dimensions.height.update(element->getValue(), timestamp);
-                        break;
-                    case kHIDUsage_Dig_DataValid:
-                        transducer->is_valid = element->getValue() != 0;
-                        has_valid = true;
-                        break;
-                    case kHIDUsage_Dig_BarrelPressure:
-                        if (stylus) {
-                            stylus->barrel_pressure.update(element->getScaledFixedValue(kIOHIDValueScaleTypeCalibrated), timestamp);
-                            stylus_barrel_pressure = element->getScaledFixedValue(kIOHIDValueScaleTypeCalibrated);
-                        }
-                        break;
-                    case kHIDUsage_Dig_BarrelSwitch:
-                        if (stylus) {
-                            setButtonState(&stylus->barrel_switch, 1, element->getValue(), timestamp);
-                        }
-                        break;
-                    case kHIDUsage_Dig_BatteryStrength:
-                        if (stylus) {
-                            stylus->battery_strength = element->getValue();
-                        }
-                        break;
-                    case kHIDUsage_Dig_Eraser:
-                        if (stylus) {
-                            const UInt32 value = element->getValue();
-                            setButtonState(&stylus->eraser, 2, value, timestamp);
-                            stylus->invert = value != 0;
-                        }
-                        break;
-                    case kHIDUsage_Dig_Invert:
-                        if (stylus)
-                            stylus->invert = element->getValue() != 0;
-                        break;
-                    default:
-                        break;
+            case I2CHID_MT_FIELD_IDENTIFIER:
+                transducer->secondary_id = element->getValue();
+                break;
+            case I2CHID_MT_FIELD_TIP_SWITCH:
+                setButtonState(&transducer->tip_switch, 0, element->getValue(), timestamp);
+                break;
+            case I2CHID_MT_FIELD_IN_RANGE:
+                transducer->in_range = element->getValue() != 0;
+                break;
+            case I2CHID_MT_FIELD_CONFIDENCE:
+                transducer->confidence.update(element->getValue(), timestamp);
+                has_confidence = true;
+                break;
+            case I2CHID_MT_FIELD_PRESSURE:
+                transducer->tip_pressure.update(element->getValue(), timestamp);
+                // The value is in logical units. The physical maximum can be on another scale, or 0 when the
+                // descriptor has none, which reported every pen as not pressed.
+                transducer->pressure_physical_max = element->getLogicalMax();
+                break;
+            case I2CHID_MT_FIELD_X_TILT:
+                transducer->tilt_orientation.x_tilt.update(element->getScaledFixedValue(kIOHIDValueScaleTypePhysical), timestamp);
+                if (stylus)
+                    stylus_x_tilt = element->getScaledFixedValue(kIOHIDValueScaleTypePhysical);
+                break;
+            case I2CHID_MT_FIELD_Y_TILT:
+                transducer->tilt_orientation.y_tilt.update(element->getScaledFixedValue(kIOHIDValueScaleTypePhysical), timestamp);
+                if (stylus)
+                    stylus_y_tilt = element->getScaledFixedValue(kIOHIDValueScaleTypePhysical);
+                break;
+            case I2CHID_MT_FIELD_AZIMUTH:
+                transducer->azi_alti_orientation.azimuth.update(element->getValue(), timestamp);
+                break;
+            case I2CHID_MT_FIELD_ALTITUDE:
+                transducer->azi_alti_orientation.altitude.update(element->getValue(), timestamp);
+                break;
+            case I2CHID_MT_FIELD_TWIST:
+                transducer->azi_alti_orientation.twist.update(element->getScaledFixedValue(kIOHIDValueScaleTypePhysical), timestamp);
+                if (stylus)
+                    stylus_twist = element->getScaledFixedValue(kIOHIDValueScaleTypePhysical);
+                break;
+            case I2CHID_MT_FIELD_WIDTH:
+                transducer->dimensions.width.update(element->getValue(), timestamp);
+                break;
+            case I2CHID_MT_FIELD_HEIGHT:
+                transducer->dimensions.height.update(element->getValue(), timestamp);
+                break;
+            case I2CHID_MT_FIELD_DATA_VALID:
+                transducer->is_valid = element->getValue() != 0;
+                has_valid = true;
+                break;
+            case I2CHID_MT_FIELD_BARREL_PRESSURE:
+                if (stylus) {
+                    stylus->barrel_pressure.update(element->getScaledFixedValue(kIOHIDValueScaleTypeCalibrated), timestamp);
+                    stylus_barrel_pressure = element->getScaledFixedValue(kIOHIDValueScaleTypeCalibrated);
                 }
+                break;
+            case I2CHID_MT_FIELD_BARREL_SWITCH:
+                if (stylus)
+                    setButtonState(&stylus->barrel_switch, 1, element->getValue(), timestamp);
+                break;
+            case I2CHID_MT_FIELD_BATTERY:
+                if (stylus)
+                    stylus->battery_strength = element->getValue();
+                break;
+            case I2CHID_MT_FIELD_ERASER: {
+                if (stylus) {
+                    const UInt32 value = element->getValue();
+                    setButtonState(&stylus->eraser, 2, value, timestamp);
+                    stylus->invert = value != 0;
+                }
+                break;
+            }
+            case I2CHID_MT_FIELD_INVERT:
+                if (stylus)
+                    stylus->invert = element->getValue() != 0;
+                break;
+            default:
                 break;
         }
     }

@@ -185,6 +185,63 @@ pub extern "C" fn i2chid_mt_button_apply(current: u16, bit: u32, value: u32) -> 
     }
 }
 
+/// The `I2CHID_MT_FIELD_*` values, in the order of the header's enum
+mod field {
+    pub const NONE: u32 = 0;
+    pub const X: u32 = 1;
+    pub const Y: u32 = 2;
+    pub const Z: u32 = 3;
+    pub const BUTTON: u32 = 4;
+    pub const IDENTIFIER: u32 = 5;
+    pub const TIP_SWITCH: u32 = 6;
+    pub const IN_RANGE: u32 = 7;
+    pub const CONFIDENCE: u32 = 8;
+    pub const PRESSURE: u32 = 9;
+    pub const X_TILT: u32 = 10;
+    pub const Y_TILT: u32 = 11;
+    pub const AZIMUTH: u32 = 12;
+    pub const ALTITUDE: u32 = 13;
+    pub const TWIST: u32 = 14;
+    pub const WIDTH: u32 = 15;
+    pub const HEIGHT: u32 = 16;
+    pub const DATA_VALID: u32 = 17;
+    pub const BARREL_PRESSURE: u32 = 18;
+    pub const BARREL_SWITCH: u32 = 19;
+    pub const BATTERY: u32 = 20;
+    pub const ERASER: u32 = 21;
+    pub const INVERT: u32 = 22;
+}
+
+/// What an element of a transducer collection reports
+#[no_mangle]
+pub extern "C" fn i2chid_mt_field(usage_page: u32, usage: u32) -> u32 {
+    match (usage_page, usage) {
+        (0x01, 0x30) => field::X,
+        (0x01, 0x31) => field::Y,
+        (0x01, 0x32) => field::Z,
+        (0x09, _) => field::BUTTON,
+        (0x0D, 0x38 | 0x51) => field::IDENTIFIER, // transducer index, contact identifier
+        (0x0D, 0x33 | 0x42) => field::TIP_SWITCH, // touch, tip switch
+        (0x0D, 0x32) => field::IN_RANGE,
+        (0x0D, 0x47 | 0x36) => field::CONFIDENCE, // touch valid, quality
+        (0x0D, 0x30 | 0x43) => field::PRESSURE, // tip pressure, secondary tip switch
+        (0x0D, 0x3D) => field::X_TILT,
+        (0x0D, 0x3E) => field::Y_TILT,
+        (0x0D, 0x3F) => field::AZIMUTH,
+        (0x0D, 0x40) => field::ALTITUDE,
+        (0x0D, 0x41) => field::TWIST,
+        (0x0D, 0x48) => field::WIDTH,
+        (0x0D, 0x49) => field::HEIGHT,
+        (0x0D, 0x37) => field::DATA_VALID,
+        (0x0D, 0x31) => field::BARREL_PRESSURE,
+        (0x0D, 0x44) => field::BARREL_SWITCH,
+        (0x0D, 0x3B) => field::BATTERY,
+        (0x0D, 0x45) => field::ERASER,
+        (0x0D, 0x3C) => field::INVERT,
+        _ => field::NONE,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

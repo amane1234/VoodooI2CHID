@@ -117,6 +117,18 @@ static void test_frame() {
     CHECK(i2chid_mt_wrapper_count(5, 0) == 0, "no finger collections");
 }
 
+static void test_field() {
+    static const char* const names[] = {"NONE", "X", "Y", "Z", "BUTTON", "IDENTIFIER", "TIP_SWITCH", "IN_RANGE", "CONFIDENCE", "PRESSURE", "X_TILT", "Y_TILT", "AZIMUTH", "ALTITUDE", "TWIST", "WIDTH", "HEIGHT", "DATA_VALID", "BARREL_PRESSURE", "BARREL_SWITCH", "BATTERY", "ERASER", "INVERT"};
+    static_assert(sizeof(names) / sizeof(names[0]) == I2CHID_MT_FIELD_INVERT + 1, "one name per field");
+    for (uint32_t page = 0; page < 0x110; page++)
+        for (uint32_t usage = 0; usage < 0x200; usage++) {
+            const uint32_t field = i2chid_mt_field(page, usage);
+            CHECK(field <= I2CHID_MT_FIELD_INVERT && !strcmp(names[field], ref::transducer_case(page, usage)),
+                  "field page=%u usage=%u", page, usage);
+        }
+    CHECK(i2chid_mt_field(0x1000D, 0x42) == I2CHID_MT_FIELD_NONE, "page is not truncated");
+}
+
 static void test_wrapper_index() {
     for (unsigned fc = 1; fc < 256; fc++)
         for (unsigned first = 0; first < 256; first++)
@@ -167,6 +179,7 @@ int main() {
     test_calibrate();
     test_plan_step();
     test_frame();
+    test_field();
     test_wrapper_index();
     test_buttons();
     printf("multitouch core: %llu checks, %llu failures\n", checks, failures);
