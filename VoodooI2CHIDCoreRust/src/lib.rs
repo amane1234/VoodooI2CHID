@@ -8,8 +8,9 @@
 //!
 //! **Re-entrancy.** The callbacks in `i2chid_ops` (the input read, the gate sleep) may open the device's
 //! work loop gate, so other entry points can run on the same `i2chid_core` while one of them is waiting,
-//! and the C++ shim changes its fields too. So no Rust reference to the core is ever created: every access is
-//! a read or write through the raw pointer, as in C. The C `bool` fields are bytes here, read as `!= 0`.
+//! and the C++ shim changes its fields too. So every field that can change is an atomic (relaxed: a plain load
+//! or store on x86_64) and the core is only ever borrowed shared. The C `bool` fields are bytes here, read as
+//! `!= 0`.
 #![cfg_attr(not(test), no_std)]
 #![allow(non_camel_case_types, clippy::missing_safety_doc)]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -20,8 +21,9 @@ pub mod sensor;
 pub mod touch;
 
 use core::ffi::{c_char, c_int, c_ulong, c_void};
+use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8};
 use proto::{polling_interval_ms, valid_input_length, INTERRUPT_SIMULATOR_TIMEOUT};
-use core::ptr::addr_of;
 
 pub const I2C_HID_PWR_ON: u8 = 0x00;
 pub const I2C_HID_PWR_SLEEP: u8 = 0x01;
@@ -49,55 +51,58 @@ const I2CHID_OPCODE_SET_POWER: u8 = 0x08;
 const HID_ANY_ID: u16 = 0xFFFF;
 
 /// `struct i2chid_ops`. A function pointer is an `Option` so that a NULL one is not undefined behavior to copy; calling
-/// a missing one traps, as the NULL call of the C code would fault.
+/// a missing one traps, as the NULL call of the C code would fault. By the contract of VoodooI2CHIDCore.h they may be
+/// called with the `ctx` given to i2chid_core_init(), which is why they are safe to call here: the fields are private,
+/// so a table only comes from C.
 #[repr(C)]
 pub struct i2chid_ops {
-    pub write_i2c: Option<unsafe extern "C" fn(*mut c_void, *const u8, u16) -> c_int>,
-    pub read_input: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
-    pub input_bytes: Option<unsafe extern "C" fn(*mut c_void) -> *const u8>,
-    pub previous_bytes: Option<unsafe extern "C" fn(*mut c_void) -> *const u8>,
-    pub alloc_previous: Option<unsafe extern "C" fn(*mut c_void) -> bool>,
-    pub swap_buffers: Option<unsafe extern "C" fn(*mut c_void)>,
-    pub deliver: Option<unsafe extern "C" fn(*mut c_void, *const u8, u16) -> c_int>,
-    pub gate_sleep: Option<unsafe extern "C" fn(*mut c_void, *const c_void, u64) -> c_int>,
-    pub gate_wakeup: Option<unsafe extern "C" fn(*mut c_void, *const c_void)>,
-    pub msleep: Option<unsafe extern "C" fn(*mut c_void, u32)>,
-    pub now_ns: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
-    pub source_enable: Option<unsafe extern "C" fn(*mut c_void)>,
-    pub source_disable: Option<unsafe extern "C" fn(*mut c_void)>,
-    pub timer_start: Option<unsafe extern "C" fn(*mut c_void, bool, u32)>,
-    pub timer_arm: Option<unsafe extern "C" fn(*mut c_void, bool, u32)>,
-    pub timer_stop: Option<unsafe extern "C" fn(*mut c_void, bool)>,
-    pub log: Option<unsafe extern "C" fn(*mut c_void, *const c_char, u32)>,
+    write_i2c: Option<extern "C" fn(*mut c_void, *const u8, u16) -> c_int>,
+    read_input: Option<extern "C" fn(*mut c_void) -> c_int>,
+    input_bytes: Option<extern "C" fn(*mut c_void) -> *const u8>,
+    previous_bytes: Option<extern "C" fn(*mut c_void) -> *const u8>,
+    alloc_previous: Option<extern "C" fn(*mut c_void) -> bool>,
+    swap_buffers: Option<extern "C" fn(*mut c_void)>,
+    deliver: Option<extern "C" fn(*mut c_void, *const u8, u16) -> c_int>,
+    gate_sleep: Option<extern "C" fn(*mut c_void, *const c_void, u64) -> c_int>,
+    gate_wakeup: Option<extern "C" fn(*mut c_void, *const c_void)>,
+    msleep: Option<extern "C" fn(*mut c_void, u32)>,
+    now_ns: Option<extern "C" fn(*mut c_void) -> u64>,
+    source_enable: Option<extern "C" fn(*mut c_void)>,
+    source_disable: Option<extern "C" fn(*mut c_void)>,
+    timer_start: Option<extern "C" fn(*mut c_void, bool, u32)>,
+    timer_arm: Option<extern "C" fn(*mut c_void, bool, u32)>,
+    timer_stop: Option<extern "C" fn(*mut c_void, bool)>,
+    log: Option<extern "C" fn(*mut c_void, *const c_char, u32)>,
 }
 
 /// `i2chid_core`. The `u8` fields are C `bool`.
 #[repr(C)]
 pub struct i2chid_core {
-    pub ops: *const i2chid_ops,
-    pub ctx: *mut c_void,
+    // set by i2chid_core_init() and never changed; the table is a static of the shim
+    ops: &'static i2chid_ops,
+    ctx: *mut c_void,
 
-    pub awake: u8,
-    pub ready_for_input: u8,
-    pub reset_pending: u8,
-    pub reset_in_progress: u8,
-    pub is_interrupt_started: u8,
-    pub fallback_active: u8,
-    pub interrupt_seen: u8,
-    pub input_read_active: u8,
+    awake: AtomicU8,
+    ready_for_input: AtomicU8,
+    reset_pending: AtomicU8,
+    reset_in_progress: AtomicU8,
+    is_interrupt_started: AtomicU8,
+    fallback_active: AtomicU8,
+    interrupt_seen: AtomicU8,
+    input_read_active: AtomicU8,
 
-    pub has_interrupt_simulator: u8,
-    pub has_interrupt_source: u8,
-    pub has_fallback_timer: u8,
-    pub has_input_storage: u8,
-    pub input_capacity: u16,
-    pub command_register: u16,
-    pub quirks: u32,
+    has_interrupt_simulator: AtomicU8,
+    has_interrupt_source: AtomicU8,
+    has_fallback_timer: AtomicU8,
+    has_input_storage: AtomicU8,
+    input_capacity: AtomicU16,
+    command_register: AtomicU16,
+    quirks: AtomicU32,
 
-    pub input_generation: u32,
-    pub previous_length: u16,
-    pub fallback_wanted: u8,
-    pub polling_activity: u64,
+    input_generation: AtomicU32,
+    previous_length: AtomicU16,
+    fallback_wanted: AtomicU8,
+    polling_activity: AtomicU64,
 }
 
 // The layout the C++ shim sees (x86_64 and arm64 LP64)
@@ -143,16 +148,15 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 
 /// Access to the C side of the core: the `i2chid_core` fields, its ops and the input report buffers.
 ///
-/// Everything unsafe in the life cycle code is in this module. Each field access is one read or write through the
-/// raw pointer, as in C, and no Rust reference to the core is created, because the ops can re-enter other entry
-/// points on the same core (see the crate documentation). The handles can only be made from pointers that come
-/// from C, so their safe methods rely on the contract of `CoreRef::new`.
+/// The unsafe code of the life cycle is in this module: reading the report buffers. The entry points rely on the
+/// contract of VoodooI2CHIDCore.h: the core was set up by i2chid_core_init() and stays valid for the call, the shim's
+/// `input_bytes` holds `input_capacity` bytes (at least 2) and `previous_bytes` is null or as large. Other entry
+/// points may run on the same core from inside an op.
 mod access {
     use super::*;
-    use core::mem::offset_of;
+    use core::sync::atomic::Ordering::Relaxed;
 
-    #[derive(Clone, Copy)]
-    pub(super) struct CoreRef(*mut i2chid_core);
+    pub(super) type CoreRef<'a> = &'a i2chid_core;
 
     /// An input report buffer handed out by the shim (`input_bytes`, `previous_bytes`)
     #[derive(Clone, Copy)]
@@ -167,113 +171,98 @@ mod access {
 
     /// ops->name(ctx, args...), trapping on a missing op as the NULL call of the C code would fault
     macro_rules! call {
-        ($core:expr, $name:ident $(, $arg:expr)*) => {{
-            let core = $core.0;
-            // SAFETY: CoreRef::new; the arguments are plain values or pointers that are valid for the call
-            unsafe {
-                match (*(*core).ops).$name {
-                    Some(f) => f((*core).ctx $(, $arg)*),
-                    None => missing_op(),
-                }
+        ($core:expr, $name:ident $(, $arg:expr)*) => {
+            match $core.ops.$name {
+                Some(f) => f($core.ctx $(, $arg)*),
+                None => missing_op(),
             }
-        }};
+        };
     }
 
-    impl CoreRef {
-        /// # Safety
-        /// `core` points to an `i2chid_core` whose `ops` points to a valid `i2chid_ops`, and stays valid for the
-        /// call; the shim's buffers follow VoodooI2CHIDCore.h (`input_bytes` holds `input_capacity` bytes, at least
-        /// 2, and `previous_bytes` is null or as large). Other entry points may run on the same core from inside an op.
-        #[inline(always)]
-        pub(super) unsafe fn new(core: *mut i2chid_core) -> Self {
-            CoreRef(core)
-        }
-
-        pub(super) fn write_i2c(self, bytes: &[u8]) -> c_int {
+    impl i2chid_core {
+        pub(super) fn write_i2c(&self, bytes: &[u8]) -> c_int {
             call!(self, write_i2c, bytes.as_ptr(), bytes.len() as u16)
         }
-        pub(super) fn read_input(self) -> c_int {
+        pub(super) fn read_input(&self) -> c_int {
             call!(self, read_input)
         }
-        pub(super) fn input_bytes(self) -> Report {
+        pub(super) fn input_bytes(&self) -> Report {
             Report(call!(self, input_bytes))
         }
         /// None when the shim has no previous buffer
-        pub(super) fn previous_bytes(self) -> Option<Report> {
+        pub(super) fn previous_bytes(&self) -> Option<Report> {
             let p = call!(self, previous_bytes);
             if p.is_null() { None } else { Some(Report(p)) }
         }
-        pub(super) fn has_previous_bytes(self) -> bool {
+        pub(super) fn has_previous_bytes(&self) -> bool {
             !call!(self, previous_bytes).is_null()
         }
-        pub(super) fn alloc_previous(self) -> bool {
+        pub(super) fn alloc_previous(&self) -> bool {
             call!(self, alloc_previous)
         }
-        pub(super) fn swap_buffers(self) {
+        pub(super) fn swap_buffers(&self) {
             call!(self, swap_buffers)
         }
         /// Delivers the payload of `report`: the `length - 2` bytes after the length field (length > 2)
-        pub(super) fn deliver(self, report: Report, length: u16) -> c_int {
+        pub(super) fn deliver(&self, report: Report, length: u16) -> c_int {
             call!(self, deliver, report.0.wrapping_add(2), length - 2)
         }
-        pub(super) fn gate_sleep(self, event: Event, timeout_ns: u64) -> c_int {
+        pub(super) fn gate_sleep(&self, event: Event, timeout_ns: u64) -> c_int {
             call!(self, gate_sleep, self.event(event), timeout_ns)
         }
-        pub(super) fn gate_wakeup(self, event: Event) {
+        pub(super) fn gate_wakeup(&self, event: Event) {
             call!(self, gate_wakeup, self.event(event))
         }
-        pub(super) fn msleep(self, ms: u32) {
+        pub(super) fn msleep(&self, ms: u32) {
             call!(self, msleep, ms)
         }
-        pub(super) fn now_ns(self) -> u64 {
+        pub(super) fn now_ns(&self) -> u64 {
             call!(self, now_ns)
         }
-        pub(super) fn source_enable(self) {
+        pub(super) fn source_enable(&self) {
             call!(self, source_enable)
         }
-        pub(super) fn source_disable(self) {
+        pub(super) fn source_disable(&self) {
             call!(self, source_disable)
         }
-        pub(super) fn timer_start(self, fallback: bool, ms: u32) {
+        pub(super) fn timer_start(&self, fallback: bool, ms: u32) {
             call!(self, timer_start, fallback, ms)
         }
-        pub(super) fn timer_arm(self, fallback: bool, ms: u32) {
+        pub(super) fn timer_arm(&self, fallback: bool, ms: u32) {
             call!(self, timer_arm, fallback, ms)
         }
-        pub(super) fn timer_stop(self, fallback: bool) {
+        pub(super) fn timer_stop(&self, fallback: bool) {
             call!(self, timer_stop, fallback)
         }
         /// The message has at most one %x conversion
-        pub(super) fn log(self, message: &CStr, arg: u32) {
+        pub(super) fn log(&self, message: &CStr, arg: u32) {
             call!(self, log, message.as_ptr(), arg)
         }
 
-        /// The event's address: the address of its field, computed without touching the core
-        fn event(self, event: Event) -> *const c_void {
-            let offset = match event {
-                Event::ResetPending => offset_of!(i2chid_core, reset_pending),
-                Event::ResetInProgress => offset_of!(i2chid_core, reset_in_progress),
+        /// The event's address: the address of its field, as in C
+        fn event(&self, event: Event) -> *const c_void {
+            let field = match event {
+                Event::ResetPending => &self.reset_pending,
+                Event::ResetInProgress => &self.reset_in_progress,
             };
-            self.0.cast::<u8>().wrapping_add(offset) as *const c_void
+            core::ptr::from_ref(field).cast()
         }
     }
 
-    /// Getter and setter per field, each one read or write through the raw pointer
+    /// Getter and setter per field, each one load or store
     macro_rules! fields {
         ($($field:ident, $set:ident: $t:ty;)*) => {
-            impl CoreRef {
+            impl i2chid_core {
                 $(
                     #[inline(always)]
                     #[allow(dead_code)]
-                    pub(super) fn $field(self) -> $t {
-                        // SAFETY: CoreRef::new
-                        unsafe { addr_of!((*self.0).$field).read() }
+                    pub(super) fn $field(&self) -> $t {
+                        self.$field.load(Relaxed)
                     }
                     #[inline(always)]
                     #[allow(dead_code)]
-                    pub(super) fn $set(self, value: $t) {
-                        // SAFETY: CoreRef::new
-                        unsafe { addr_of_mut!((*self.0).$field).write(value) }
+                    pub(super) fn $set(&self, value: $t) {
+                        self.$field.store(value, Relaxed)
                     }
                 )*
             }
@@ -283,19 +272,17 @@ mod access {
     /// The C `bool` fields: read as `!= 0`, written as 0 or 1
     macro_rules! flags {
         ($($field:ident, $set:ident;)*) => {
-            impl CoreRef {
+            impl i2chid_core {
                 $(
                     #[inline(always)]
                     #[allow(dead_code)]
-                    pub(super) fn $field(self) -> bool {
-                        // SAFETY: CoreRef::new
-                        unsafe { addr_of!((*self.0).$field).read() != 0 }
+                    pub(super) fn $field(&self) -> bool {
+                        self.$field.load(Relaxed) != 0
                     }
                     #[inline(always)]
                     #[allow(dead_code)]
-                    pub(super) fn $set(self, value: bool) {
-                        // SAFETY: CoreRef::new
-                        unsafe { addr_of_mut!((*self.0).$field).write(value as u8) }
+                    pub(super) fn $set(&self, value: bool) {
+                        self.$field.store(value as u8, Relaxed)
                     }
                 )*
             }
@@ -330,14 +317,14 @@ mod access {
     impl Report {
         /// The report's first two bytes, little endian: its total length
         pub(super) fn length(self) -> u16 {
-            // SAFETY: CoreRef::new (a report buffer holds at least 2 bytes)
+            // SAFETY: the module contract (a report buffer holds at least 2 bytes)
             let bytes = unsafe { self.0.cast::<[u8; 2]>().read() };
             u16::from_le_bytes(bytes)
         }
 
         /// The first `length` bytes are equal (length <= input_capacity)
         pub(super) fn same_start(self, other: Report, length: u16) -> bool {
-            // SAFETY: CoreRef::new (both buffers hold input_capacity bytes); the slices do not outlive the call
+            // SAFETY: the module contract (both buffers hold input_capacity bytes); the slices do not outlive the call
             unsafe {
                 core::slice::from_raw_parts(self.0, length as usize) == core::slice::from_raw_parts(other.0, length as usize)
             }
@@ -347,7 +334,6 @@ mod access {
 
 use access::{CoreRef, Event};
 use core::ffi::CStr;
-use core::ptr::addr_of_mut;
 
 struct Quirk {
     vendor: u16,
@@ -389,86 +375,74 @@ pub extern "C" fn i2chid_lookup_quirks(vendor: u16, product: u16) -> u32 {
 // ---- the C entry points: the pointer becomes a handle, the rest is safe code ----
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_core_init(core: *mut i2chid_core, ops: *const i2chid_ops, ctx: *mut c_void) {
-    let value = i2chid_core {
+pub extern "C" fn i2chid_core_init(core: &mut MaybeUninit<i2chid_core>, ops: &'static i2chid_ops, ctx: *mut c_void) {
+    core.write(i2chid_core {
         ops,
         ctx,
-        awake: 1,
-        ready_for_input: 0,
-        reset_pending: 0,
-        reset_in_progress: 0,
-        is_interrupt_started: 0,
-        fallback_active: 0,
-        interrupt_seen: 0,
-        input_read_active: 0,
-        has_interrupt_simulator: 0,
-        has_interrupt_source: 0,
-        has_fallback_timer: 0,
-        has_input_storage: 0,
-        input_capacity: 0,
-        command_register: 0,
-        quirks: 0,
-        input_generation: 0,
-        previous_length: 0,
-        fallback_wanted: 0,
-        polling_activity: 0,
-    };
-    // SAFETY: the caller passes writable storage for the core
-    unsafe { core.write(value) }
+        awake: AtomicU8::new(1),
+        ready_for_input: AtomicU8::new(0),
+        reset_pending: AtomicU8::new(0),
+        reset_in_progress: AtomicU8::new(0),
+        is_interrupt_started: AtomicU8::new(0),
+        fallback_active: AtomicU8::new(0),
+        interrupt_seen: AtomicU8::new(0),
+        input_read_active: AtomicU8::new(0),
+        has_interrupt_simulator: AtomicU8::new(0),
+        has_interrupt_source: AtomicU8::new(0),
+        has_fallback_timer: AtomicU8::new(0),
+        has_input_storage: AtomicU8::new(0),
+        input_capacity: AtomicU16::new(0),
+        command_register: AtomicU16::new(0),
+        quirks: AtomicU32::new(0),
+        input_generation: AtomicU32::new(0),
+        previous_length: AtomicU16::new(0),
+        fallback_wanted: AtomicU8::new(0),
+        polling_activity: AtomicU64::new(0),
+    });
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_core_teardown(core: *mut i2chid_core) {
-    // SAFETY: the caller passes an initialised core
-    teardown(unsafe { CoreRef::new(core) })
+pub extern "C" fn i2chid_core_teardown(core: &i2chid_core) {
+    teardown(core)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_start_interrupt(core: *mut i2chid_core) {
-    // SAFETY: as above
-    start_interrupt(unsafe { CoreRef::new(core) })
+pub extern "C" fn i2chid_start_interrupt(core: &i2chid_core) {
+    start_interrupt(core)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_stop_interrupt(core: *mut i2chid_core) {
-    // SAFETY: as above
-    stop_interrupt(unsafe { CoreRef::new(core) })
+pub extern "C" fn i2chid_stop_interrupt(core: &i2chid_core) {
+    stop_interrupt(core)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_interrupt_occurred(core: *mut i2chid_core) {
-    // SAFETY: as above
-    interrupt_occurred(unsafe { CoreRef::new(core) })
+pub extern "C" fn i2chid_interrupt_occurred(core: &i2chid_core) {
+    interrupt_occurred(core)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_simulate_interrupt(core: *mut i2chid_core, fallback: bool) {
-    // SAFETY: as above
-    simulate_interrupt(unsafe { CoreRef::new(core) }, fallback)
+pub extern "C" fn i2chid_simulate_interrupt(core: &i2chid_core, fallback: bool) {
+    simulate_interrupt(core, fallback)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_set_power(core: *mut i2chid_core, on: bool) -> c_int {
-    // SAFETY: as above
-    set_power(unsafe { CoreRef::new(core) }, on)
+pub extern "C" fn i2chid_set_power(core: &i2chid_core, on: bool) -> c_int {
+    set_power(core, on)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_reset(core: *mut i2chid_core) -> c_int {
-    // SAFETY: as above
-    reset(unsafe { CoreRef::new(core) })
+pub extern "C" fn i2chid_reset(core: &i2chid_core) -> c_int {
+    reset(core)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_set_power_state(core: *mut i2chid_core, state: c_ulong) -> c_int {
-    // SAFETY: as above
-    set_power_state(unsafe { CoreRef::new(core) }, state)
+pub extern "C" fn i2chid_set_power_state(core: &i2chid_core, state: c_ulong) -> c_int {
+    set_power_state(core, state)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_can_transfer_report(core: *const i2chid_core) -> bool {
-    // SAFETY: as above; only read
-    let core = unsafe { CoreRef::new(core as *mut i2chid_core) };
+pub extern "C" fn i2chid_can_transfer_report(core: &i2chid_core) -> bool {
     core.awake() && !core.reset_in_progress()
 }
 
