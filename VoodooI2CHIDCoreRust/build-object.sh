@@ -13,10 +13,12 @@ cd "$(dirname "$0")"
 mkdir -p target/obj
 out=target/obj/voodoo_i2c_hid_core.o
 rm -f "$out"
+# no-redzone: interrupts in the kernel run on the same stack and overwrite what is below rsp (clang -mkernel
+# turns it off for the C++ side, the macOS Rust targets leave it on)
 # cargo does not run rustc again for an unchanged crate, and then no object is written
 touch src/lib.rs
 cargo rustc --release --lib --crate-type=staticlib ${TARGET:+--target "$TARGET"} -- \
-    -C lto=fat -C embed-bitcode=yes --emit=obj="$out"
+    -C lto=fat -C embed-bitcode=yes -C no-redzone=yes --emit=obj="$out"
 undefined=$(nm -u "$out" | awk '{print $NF}' | sort -u)
 echo "undefined symbols: $(echo $undefined | tr '\n' ' ')"
 for symbol in $undefined; do
