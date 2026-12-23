@@ -2,6 +2,8 @@
 //! encoding and framing, length checks on device replies and the polling interval policy. The original C is in
 //! Tests/ProtocolReference.h, Tests/ProtoDiff.cpp compares the two.
 
+use core::mem::MaybeUninit;
+
 pub const INTERRUPT_SIMULATOR_TIMEOUT: u32 = 5;
 pub const INTERRUPT_SIMULATOR_TIMEOUT_BUSY: u32 = 2;
 pub const INTERRUPT_SIMULATOR_TIMEOUT_IDLE: u32 = 50;
@@ -91,37 +93,31 @@ pub fn polling_interval_ms(reset_pending: bool, seen_change: bool, idle_ns: u64)
 
 // ---- C ABI ----
 
-/// # Safety
-/// `p` points to 2 readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_le16(p: *const u8) -> u16 {
-    // SAFETY: the caller's contract
-    u16::from_le_bytes(unsafe { p.cast::<[u8; 2]>().read() })
+pub extern "C" fn i2chid_le16(p: &[u8; 2]) -> u16 {
+    u16::from_le_bytes(*p)
 }
 
-/// # Safety
-/// `descriptor` points to a VoodooI2CHIDDeviceHIDDescriptor.
+/// `descriptor` is a VoodooI2CHIDDeviceHIDDescriptor; a byte array has no alignment requirement
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_descriptor_valid(descriptor: *const [u8; DESCRIPTOR_LENGTH]) -> bool {
-    // SAFETY: the caller's contract; a byte array has no alignment requirement
-    descriptor_valid(unsafe { &*descriptor })
+pub extern "C" fn i2chid_descriptor_valid(descriptor: &[u8; DESCRIPTOR_LENGTH]) -> bool {
+    descriptor_valid(descriptor)
 }
 
-/// # Safety
-/// `bytes` has room for I2CHID_MAX_REPORT_COMMAND_LENGTH bytes, `descriptor` points to a descriptor.
+/// Writes only the used bytes, as the C code did
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_encode_report_command(
-    bytes: *mut u8,
-    descriptor: *const [u8; DESCRIPTOR_LENGTH],
+pub extern "C" fn i2chid_encode_report_command(
+    bytes: &mut [MaybeUninit<u8>; MAX_COMMAND_LENGTH],
+    descriptor: &[u8; DESCRIPTOR_LENGTH],
     opcode: u8,
     report_type: u8,
     report_id: u8,
 ) -> u16 {
     let mut out = [0; MAX_COMMAND_LENGTH];
-    // SAFETY: the caller's contract
-    let length = encode_report_command(&mut out, unsafe { &*descriptor }, opcode, report_type, report_id);
-    // SAFETY: `bytes` holds the longest command; only the used bytes are written, as in C
-    unsafe { core::ptr::copy_nonoverlapping(out.as_ptr(), bytes, length) };
+    let length = encode_report_command(&mut out, descriptor, opcode, report_type, report_id);
+    for (to, from) in bytes.iter_mut().zip(out).take(length) {
+        to.write(from);
+    }
     length as u16
 }
 
@@ -141,7 +137,7 @@ pub extern "C" fn i2chid_set_report_capacity(header_length: u16, report_id: u8, 
 }
 
 /// # Safety
-/// `storage` has `capacity` writable bytes, `header` has `header_length` bytes outside of it, `span` is writable.
+/// `storage` has `capacity` writable bytes, `header` has `header_length` bytes outside of it.
 #[no_mangle]
 pub unsafe extern "C" fn i2chid_frame_set_report(
     storage: *mut u8,
@@ -150,7 +146,7 @@ pub unsafe extern "C" fn i2chid_frame_set_report(
     header_length: u16,
     report_length: u32,
     report_id: u8,
-    span: *mut i2chid_wire_span,
+    span: &mut MaybeUninit<i2chid_wire_span>,
 ) -> bool {
     // SAFETY: the caller's contract
     let (storage, header) = unsafe {
@@ -158,8 +154,7 @@ pub unsafe extern "C" fn i2chid_frame_set_report(
     };
     match frame_set_report(storage, header, report_length, report_id) {
         Some(framed) => {
-            // SAFETY: the caller's contract
-            unsafe { span.write(framed) };
+            span.write(framed);
             true
         }
         None => false,

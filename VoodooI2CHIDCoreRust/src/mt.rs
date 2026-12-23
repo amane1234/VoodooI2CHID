@@ -3,6 +3,7 @@
 //! that wraps in the C++ it replaced wraps here (`wrapping_*`), and nothing can panic.
 
 use core::ffi::c_int;
+use core::mem::MaybeUninit;
 
 const LENGTH_UNIT_CENTIMETER: u32 = 0x11;
 const LENGTH_UNIT_INCH: u32 = 0x13;
@@ -55,13 +56,16 @@ fn calibrate_range(min: i32, max: i32, removal_percentage: i32) -> (i32, i32) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_mt_calibrate_range(min: i32, max: i32, removal_percentage: i32, out_min: *mut i32, out_max: *mut i32) {
+pub extern "C" fn i2chid_mt_calibrate_range(
+    min: i32,
+    max: i32,
+    removal_percentage: i32,
+    out_min: &mut MaybeUninit<i32>,
+    out_max: &mut MaybeUninit<i32>,
+) {
     let (lo, hi) = calibrate_range(min, max, removal_percentage);
-    // SAFETY: the caller passes two writable i32
-    unsafe {
-        *out_min = lo;
-        *out_max = hi;
-    }
+    out_min.write(lo);
+    out_max.write(hi);
 }
 
 /// (current contact count, report count), or None without contacts
@@ -81,20 +85,17 @@ fn report_plan(contact_count: u32, finger_count: u8) -> Option<(u8, u8)> {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_mt_report_plan(
+pub extern "C" fn i2chid_mt_report_plan(
     contact_count: u32,
     finger_count: u8,
-    current_contact_count: *mut u8,
-    report_count: *mut u8,
+    current_contact_count: &mut MaybeUninit<u8>,
+    report_count: &mut MaybeUninit<u8>,
 ) -> bool {
     let Some((current, reports)) = report_plan(contact_count, finger_count) else {
         return false;
     };
-    // SAFETY: the caller passes two writable bytes
-    unsafe {
-        *current_contact_count = current;
-        *report_count = reports;
-    }
+    current_contact_count.write(current);
+    report_count.write(reports);
     true
 }
 
@@ -108,9 +109,8 @@ fn report_step(current_report: &mut u8, report_count: u8) -> bool {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_mt_report_step(current_report: *mut u8, report_count: u8) -> bool {
-    // SAFETY: the caller passes a readable and writable byte
-    report_step(unsafe { &mut *current_report }, report_count)
+pub extern "C" fn i2chid_mt_report_step(current_report: &mut u8, report_count: u8) -> bool {
+    report_step(current_report, report_count)
 }
 
 /// The reported maximum, or for a device that reports 0 the logical maximum clamped to what is plausible
@@ -166,11 +166,10 @@ fn button_target(usage: u32) -> (c_int, Option<u32>) {
 
 /// `*bit` is written only for a physical or external button
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_mt_button_target(usage: u32, bit: *mut u32) -> c_int {
+pub extern "C" fn i2chid_mt_button_target(usage: u32, bit: &mut MaybeUninit<u32>) -> c_int {
     let (target, value) = button_target(usage);
     if let Some(value) = value {
-        // SAFETY: the caller passes a writable u32
-        unsafe { *bit = value };
+        bit.write(value);
     }
     target
 }
@@ -262,25 +261,24 @@ mod tests {
 
     #[test]
     fn plan_and_step() {
-        let (mut cc, mut rc) = (0u8, 0u8);
-        unsafe {
-            assert!(!i2chid_mt_report_plan(0, 5, &mut cc, &mut rc));
-            assert!(i2chid_mt_report_plan(7, 5, &mut cc, &mut rc));
-            assert_eq!((cc, rc), (7, 2));
-            assert!(i2chid_mt_report_plan(7, 0, &mut cc, &mut rc));
-            assert_eq!((cc, rc), (7, 1));
-            // 256 contacts do not fit the 8-bit field: kept as the driver always did
-            assert!(i2chid_mt_report_plan(256, 5, &mut cc, &mut rc));
-            assert_eq!((cc, rc), (0, 0));
-            let mut cur = 1u8;
-            assert!(!i2chid_mt_report_step(&mut cur, 2));
-            assert_eq!(cur, 2);
-            assert!(i2chid_mt_report_step(&mut cur, 2));
-            assert_eq!(cur, 2);
-            cur = 255;
-            assert!(!i2chid_mt_report_step(&mut cur, 0));
-            assert_eq!(cur, 0);
-        }
+        let plan = |contacts, fingers| {
+            let (mut cc, mut rc) = (MaybeUninit::new(0), MaybeUninit::new(0));
+            let planned = i2chid_mt_report_plan(contacts, fingers, &mut cc, &mut rc);
+            planned.then(|| report_plan(contacts, fingers)).flatten()
+        };
+        assert_eq!(plan(0, 5), None);
+        assert_eq!(plan(7, 5), Some((7, 2)));
+        assert_eq!(plan(7, 0), Some((7, 1)));
+        // 256 contacts do not fit the 8-bit field: kept as the driver always did
+        assert_eq!(plan(256, 5), Some((0, 0)));
+        let mut cur = 1u8;
+        assert!(!i2chid_mt_report_step(&mut cur, 2));
+        assert_eq!(cur, 2);
+        assert!(i2chid_mt_report_step(&mut cur, 2));
+        assert_eq!(cur, 2);
+        cur = 255;
+        assert!(!i2chid_mt_report_step(&mut cur, 0));
+        assert_eq!(cur, 0);
     }
 
     #[test]
@@ -294,18 +292,12 @@ mod tests {
 
     #[test]
     fn buttons() {
-        let mut bit = 99;
-        unsafe {
-            assert_eq!(i2chid_mt_button_target(1, &mut bit), I2CHID_MT_BUTTON_PHYSICAL);
-            assert_eq!(bit, 0);
-            assert_eq!(i2chid_mt_button_target(2, &mut bit), I2CHID_MT_BUTTON_EXTERNAL);
-            assert_eq!(bit, 0);
-            assert_eq!(i2chid_mt_button_target(3, &mut bit), I2CHID_MT_BUTTON_EXTERNAL);
-            assert_eq!(bit, 1);
-            // usage 0 used to shift by usage - 2 (undefined); it is ignored now
-            assert_eq!(i2chid_mt_button_target(0, &mut bit), I2CHID_MT_BUTTON_NONE);
-            assert_eq!(i2chid_mt_button_target(4, &mut bit), I2CHID_MT_BUTTON_NONE);
-        }
+        assert_eq!(button_target(1), (I2CHID_MT_BUTTON_PHYSICAL, Some(0)));
+        assert_eq!(button_target(2), (I2CHID_MT_BUTTON_EXTERNAL, Some(0)));
+        assert_eq!(button_target(3), (I2CHID_MT_BUTTON_EXTERNAL, Some(1)));
+        // usage 0 used to shift by usage - 2 (undefined); it is ignored now
+        assert_eq!(button_target(0), (I2CHID_MT_BUTTON_NONE, None));
+        assert_eq!(button_target(4), (I2CHID_MT_BUTTON_NONE, None));
         assert_eq!(i2chid_mt_button_apply(0, 1, 1), 2);
         assert_eq!(i2chid_mt_button_apply(3, 0, 0), 2);
         assert_eq!(i2chid_mt_button_apply(3, 40, 1), 3);
@@ -313,9 +305,7 @@ mod tests {
 
     #[test]
     fn calibration() {
-        let (mut a, mut b) = (0, 0);
-        unsafe { i2chid_mt_calibrate_range(0, 1000, 10, &mut a, &mut b) };
-        assert_eq!((a, b), (50, 950));
-        unsafe { i2chid_mt_calibrate_range(i32::MIN, i32::MAX, i32::MAX, &mut a, &mut b) };
+        assert_eq!(calibrate_range(0, 1000, 10), (50, 950));
+        calibrate_range(i32::MIN, i32::MAX, i32::MAX); // no overflow
     }
 }

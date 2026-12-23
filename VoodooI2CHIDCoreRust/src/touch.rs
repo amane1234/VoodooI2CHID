@@ -2,6 +2,8 @@
 //! the state and lists what the driver has to do; nothing calls back into C. The original C++ is in
 //! Tests/TouchReference.hpp, Tests/TouchDiff.cpp compares the two.
 
+use core::mem::MaybeUninit;
+
 const HOVER: u32 = 0x0;
 const LEFT_CLICK: u32 = 0x1;
 const RIGHT_CLICK: u32 = 0x2;
@@ -348,73 +350,55 @@ fn drag(s: &mut i2chid_touch_state, out: &mut i2chid_touch_actions) {
     s.is_dragging = true;
 }
 
-// ---- C ABI: the pointers are those of VoodooI2CHIDTouchCore.h, valid and not aliased for the call ----
-
-/// Empties `actions` and gives the two structs as references
-///
-/// # Safety
-/// Both pointers are writable and distinct; `state` was zeroed before its first use.
-unsafe fn begin<'a>(
-    state: *mut i2chid_touch_state,
-    actions: *mut i2chid_touch_actions,
-) -> (&'a mut i2chid_touch_state, &'a mut i2chid_touch_actions) {
-    // SAFETY: the caller's contract
-    unsafe {
-        actions.write(Default::default());
-        (&mut *state, &mut *actions)
-    }
-}
+// ---- C ABI (VoodooI2CHIDTouchCore.h). `state` was zeroed before its first use; every call starts an empty list ----
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_touch_finger_report(
-    state: *mut i2chid_touch_state,
+pub extern "C" fn i2chid_touch_finger_report(
+    state: &mut i2chid_touch_state,
     now_ns: u64,
-    contact: *const i2chid_touch_contact,
-    actions: *mut i2chid_touch_actions,
+    contact: Option<&i2chid_touch_contact>,
+    actions: &mut MaybeUninit<i2chid_touch_actions>,
 ) -> bool {
-    // SAFETY: the header's contract; `contact` may be NULL
-    let ((state, actions), contact) = unsafe { (begin(state, actions), contact.as_ref()) };
-    finger_report(state, actions, now_ns, contact)
+    finger_report(state, actions.write(Default::default()), now_ns, contact)
 }
 
+/// # Safety
+/// `fingers` points to `finger_count` contacts.
 #[no_mangle]
 pub unsafe extern "C" fn i2chid_touch_multi_finger(
-    state: *mut i2chid_touch_state,
+    state: &mut i2chid_touch_state,
     now_ns: u64,
     contact_count: u32,
     fingers: *const i2chid_touch_contact,
     finger_count: u32,
-    actions: *mut i2chid_touch_actions,
+    actions: &mut MaybeUninit<i2chid_touch_actions>,
 ) {
-    // SAFETY: the header's contract; `fingers` holds `finger_count` entries
-    let ((state, actions), fingers) =
-        unsafe { (begin(state, actions), core::slice::from_raw_parts(fingers, finger_count as usize)) };
-    multi_finger(state, actions, now_ns, contact_count, fingers);
+    // SAFETY: the caller's contract
+    let fingers = unsafe { core::slice::from_raw_parts(fingers, finger_count as usize) };
+    multi_finger(state, actions.write(Default::default()), now_ns, contact_count, fingers);
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_touch_pen_report(
-    state: *mut i2chid_touch_state,
-    pen: *const i2chid_touch_pen,
-    actions: *mut i2chid_touch_actions,
+pub extern "C" fn i2chid_touch_pen_report(
+    state: &mut i2chid_touch_state,
+    pen: &i2chid_touch_pen,
+    actions: &mut MaybeUninit<i2chid_touch_actions>,
 ) -> bool {
-    // SAFETY: the header's contract
-    let ((state, actions), pen) = unsafe { (begin(state, actions), &*pen) };
-    pen_report(state, actions, pen)
+    pen_report(state, actions.write(Default::default()), pen)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_touch_lift(state: *mut i2chid_touch_state, now_ns: u64, actions: *mut i2chid_touch_actions) {
-    // SAFETY: the header's contract
-    let (state, actions) = unsafe { begin(state, actions) };
-    lift(state, actions, now_ns);
+pub extern "C" fn i2chid_touch_lift(
+    state: &mut i2chid_touch_state,
+    now_ns: u64,
+    actions: &mut MaybeUninit<i2chid_touch_actions>,
+) {
+    lift(state, actions.write(Default::default()), now_ns);
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn i2chid_touch_drag(state: *mut i2chid_touch_state, actions: *mut i2chid_touch_actions) {
-    // SAFETY: the header's contract
-    let (state, actions) = unsafe { begin(state, actions) };
-    drag(state, actions);
+pub extern "C" fn i2chid_touch_drag(state: &mut i2chid_touch_state, actions: &mut MaybeUninit<i2chid_touch_actions>) {
+    drag(state, actions.write(Default::default()));
 }
 
 #[cfg(test)]
