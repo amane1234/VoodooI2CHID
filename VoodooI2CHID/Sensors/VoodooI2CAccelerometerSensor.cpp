@@ -8,6 +8,7 @@
 
 #include "VoodooI2CAccelerometerSensor.hpp"
 #include "VoodooI2CSensorHubEventDriver.hpp"
+#include "../VoodooI2CHIDSensorCore.h"
 
 #define super VoodooI2CSensor
 OSDefineMetaClassAndStructors(VoodooI2CAccelerometerSensor, VoodooI2CSensor);
@@ -69,25 +70,7 @@ void VoodooI2CAccelerometerSensor::handleInterruptReport(AbsoluteTime timestamp,
     memcpy(&y_axis_value, y_data->getBytesNoCopy(), sizeof(y_axis_value));
     memcpy(&z_axis_value, z_data->getBytesNoCopy(), sizeof(z_axis_value));
 
-    UInt16 x_axis_absolute = x_axis_value >= 0 ? x_axis_value : -x_axis_value;
-    UInt16 y_axis_absolute = y_axis_value >= 0 ? y_axis_value : -y_axis_value;
-    UInt16 z_axis_absolute = z_axis_value >= 0 ? z_axis_value : -z_axis_value;
-    
-    IOOptionBits rotation_state = kIOScaleRotate0;
-
-    if (z_axis_absolute > 4 * x_axis_absolute && z_axis_absolute > 4 * y_axis_absolute) {
-        rotation_state = kIOScaleRotateFlat;
-    } else if (3 * y_axis_absolute > 2 * x_axis_absolute) {
-        if (y_axis_value > 0)
-            rotation_state = kIOScaleRotate180;
-        else
-            rotation_state = kIOScaleRotate0;
-    } else {
-        if (x_axis_value > 0)
-            rotation_state = kIOScaleRotate90;
-        else
-            rotation_state = kIOScaleRotate270;
-    }
+    const IOOptionBits rotation_state = i2chid_sensor_orientation(x_axis_value, y_axis_value, z_axis_value);
     
     if (current_rotation != rotation_state)
         rotateDevice(rotation_state);

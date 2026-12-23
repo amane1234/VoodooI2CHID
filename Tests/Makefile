@@ -44,8 +44,9 @@ test: $(BUILD)/unit $(BUILD)/hid_unit $(BUILD)/hid_diff $(BUILD)/fuzz_core_repla
 
 # The same host tests against the Rust code (VoodooI2CHIDCoreRust) that the kext links: the unit tests, the
 # differential tests against the originals and the replay of the fuzz target
-test-rust: $(RBUILD)/unit $(RBUILD)/proto_diff $(RBUILD)/hid_unit $(RBUILD)/hid_diff $(RBUILD)/fuzz_core_replay $(RBUILD)/mt_diff $(RBUILD)/touch_diff
+test-rust: $(RBUILD)/unit $(RBUILD)/proto_diff $(RBUILD)/hid_unit $(RBUILD)/hid_diff $(RBUILD)/fuzz_core_replay $(RBUILD)/mt_diff $(RBUILD)/touch_diff $(RBUILD)/sensor_diff
 	./$(RBUILD)/unit
+	./$(RBUILD)/sensor_diff
 	./$(RBUILD)/proto_diff
 	./$(RBUILD)/touch_diff
 	./$(RBUILD)/mt_diff
@@ -77,6 +78,9 @@ $(RBUILD)/TouchGlue.inc: $(SRC_DIR)/VoodooI2CTouchscreenHIDEventDriver.cpp | $(R
 
 $(RBUILD)/touch_diff: TouchDiff.cpp TouchReference.hpp $(RBUILD)/TouchGlue.inc $(RUST_OBJ) $(SRC_DIR)/VoodooI2CHIDTouchCore.h | $(RBUILD)
 	$(CXX) $(CXXFLAGS) -Wno-unused-parameter $(SANITIZE) -I$(RBUILD) TouchDiff.cpp $(RUST_OBJ) -o $@
+
+$(RBUILD)/sensor_diff: SensorDiff.cpp $(RUST_OBJ) $(SRC_DIR)/VoodooI2CHIDSensorCore.h | $(RBUILD)
+	$(CXX) $(CXXFLAGS) $(SANITIZE) SensorDiff.cpp $(RUST_OBJ) -o $@
 
 $(RBUILD)/mt_diff: MtDiff.cpp MtReference.hpp $(RUST_OBJ) $(SRC_DIR)/VoodooI2CHIDMultitouchCore.h | $(RBUILD)
 	$(CXX) $(CXXFLAGS) -Wno-unused-parameter $(SANITIZE) MtDiff.cpp $(RUST_OBJ) -o $@

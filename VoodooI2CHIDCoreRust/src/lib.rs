@@ -16,6 +16,7 @@
 
 pub mod mt;
 pub mod proto;
+pub mod sensor;
 pub mod touch;
 
 use core::ffi::{c_char, c_int, c_ulong, c_void};

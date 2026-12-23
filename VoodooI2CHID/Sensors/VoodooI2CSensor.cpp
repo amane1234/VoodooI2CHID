@@ -8,6 +8,7 @@
 
 #include "VoodooI2CSensorHubEventDriver.hpp"
 #include "VoodooI2CSensor.hpp"
+#include "../VoodooI2CHIDSensorCore.h"
 
 #define super IOService
 OSDefineMetaClassAndStructors(VoodooI2CSensor, IOService);
@@ -136,10 +137,8 @@ void VoodooI2CSensor::setElementValue(IOHIDElement* updated_element, UInt32 valu
         
         // This workaround serializes scalar, byte-aligned fields only.
         // Reject unsupported layouts instead of reading beyond value_to_write.
-        UInt32 bits = element_to_use->getReportSize();
-        UInt32 count = element_to_use->getReportCount();
-        if (!bits || bits > 32 || bits % 8 || !count || count > 32 / bits ||
-            !buffer->appendBytes(&value_to_write, (bits / 8) * count)) {
+        const UInt32 length = i2chid_sensor_field_length(element_to_use->getReportSize(), element_to_use->getReportCount());
+        if (!length || !buffer->appendBytes(&value_to_write, length)) {
             IOLog("%s: Cannot serialize sensor feature field safely\n", getName());
             buffer->release();
             return;
