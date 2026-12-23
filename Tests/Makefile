@@ -44,9 +44,10 @@ test: $(BUILD)/unit $(BUILD)/hid_unit $(BUILD)/hid_diff $(BUILD)/fuzz_core_repla
 
 # The same host tests against the Rust code (VoodooI2CHIDCoreRust) that the kext links: the unit tests, the
 # differential tests against the originals and the replay of the fuzz target
-test-rust: $(RBUILD)/unit $(RBUILD)/proto_diff $(RBUILD)/hid_unit $(RBUILD)/hid_diff $(RBUILD)/fuzz_core_replay $(RBUILD)/mt_diff
+test-rust: $(RBUILD)/unit $(RBUILD)/proto_diff $(RBUILD)/hid_unit $(RBUILD)/hid_diff $(RBUILD)/fuzz_core_replay $(RBUILD)/mt_diff $(RBUILD)/touch_diff
 	./$(RBUILD)/unit
 	./$(RBUILD)/proto_diff
+	./$(RBUILD)/touch_diff
 	./$(RBUILD)/mt_diff
 	./$(RBUILD)/hid_unit
 	./$(RBUILD)/hid_diff $(DIFF_CASES)
@@ -55,7 +56,8 @@ test-rust: $(RBUILD)/unit $(RBUILD)/proto_diff $(RBUILD)/hid_unit $(RBUILD)/hid_
 # Always rebuilt: cargo decides whether anything changed
 rust-object:
 	$(RUST_DIR)/build-object.sh
-$(RUST_OBJ): rust-object
+# The empty recipe makes make look at the object again, so that tests relink after a change to the crate
+$(RUST_OBJ): rust-object ;
 
 $(RBUILD)/hid_unit: HIDCoreTests.c $(RUST_OBJ) $(CORE_HEADERS) | $(RBUILD)
 	$(CC) $(CC_FLAGS) $(SANITIZE) HIDCoreTests.c $(RUST_OBJ) -o $@
@@ -68,6 +70,13 @@ $(RBUILD)/unit: I2CHIDProtocolTests.cpp $(HEADERS) $(RUST_OBJ) | $(RBUILD)
 
 $(RBUILD)/proto_diff: ProtoDiff.cpp $(HEADERS) $(RUST_OBJ) | $(RBUILD)
 	$(CXX) $(CXXFLAGS) $(SANITIZE) ProtoDiff.cpp $(RUST_OBJ) -o $@
+
+# The gesture functions of the driver, between their markers, to compile them against stand-ins for IOKit
+$(RBUILD)/TouchGlue.inc: $(SRC_DIR)/VoodooI2CTouchscreenHIDEventDriver.cpp | $(RBUILD)
+	sed -n '/^\/\/ \[gestures\]/,/^\/\/ \[end of gestures\]/p' $< > $@
+
+$(RBUILD)/touch_diff: TouchDiff.cpp TouchReference.hpp $(RBUILD)/TouchGlue.inc $(RUST_OBJ) $(SRC_DIR)/VoodooI2CHIDTouchCore.h | $(RBUILD)
+	$(CXX) $(CXXFLAGS) -Wno-unused-parameter $(SANITIZE) -I$(RBUILD) TouchDiff.cpp $(RUST_OBJ) -o $@
 
 $(RBUILD)/mt_diff: MtDiff.cpp MtReference.hpp $(RUST_OBJ) $(SRC_DIR)/VoodooI2CHIDMultitouchCore.h | $(RBUILD)
 	$(CXX) $(CXXFLAGS) -Wno-unused-parameter $(SANITIZE) MtDiff.cpp $(RUST_OBJ) -o $@
