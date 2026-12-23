@@ -15,8 +15,10 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod mt;
+pub mod proto;
 
 use core::ffi::{c_char, c_int, c_ulong, c_void};
+use proto::{polling_interval_ms, valid_input_length, INTERRUPT_SIMULATOR_TIMEOUT};
 use core::ptr::addr_of;
 
 pub const I2C_HID_PWR_ON: u8 = 0x00;
@@ -39,9 +41,6 @@ pub const I2CHID_SLEEP_TIMED_OUT: c_int = 1;
 pub const I2CHID_SLEEP_OTHER: c_int = 2;
 
 // VoodooI2CHIDProtocol.h
-const INTERRUPT_SIMULATOR_TIMEOUT: u32 = 5;
-const INTERRUPT_SIMULATOR_TIMEOUT_BUSY: u32 = 2;
-const INTERRUPT_SIMULATOR_TIMEOUT_IDLE: u32 = 50;
 const I2CHID_OPCODE_RESET: u8 = 0x01;
 const I2CHID_OPCODE_SET_POWER: u8 = 0x08;
 
@@ -541,24 +540,6 @@ fn stop_interrupt(core: CoreRef) {
     }
 }
 
-/// An input report starts with its total length (including the 2 length bytes). 0 is the reset
-/// acknowledgement or "no report"; a usable report has payload and fits the buffer.
-fn valid_input_length(length: u16, capacity: u16) -> bool {
-    length > 2 && length <= capacity
-}
-
-/// Polling interval after a poll: fast while a reset is pending or the report changed in the last 250 ms,
-/// back off to the idle interval after 1.5 s without a change
-fn polling_interval_ms(reset_pending: bool, seen_change: bool, idle_ns: u64) -> u32 {
-    if reset_pending || (seen_change && idle_ns < 250_000_000) {
-        return INTERRUPT_SIMULATOR_TIMEOUT_BUSY;
-    }
-    if idle_ns >= 1_500_000_000 {
-        return INTERRUPT_SIMULATOR_TIMEOUT_IDLE;
-    }
-    INTERRUPT_SIMULATOR_TIMEOUT
-}
-
 fn get_input_report(core: CoreRef) {
     // Recheck inside the work-loop gate, including callbacks queued before sleep.
     if !core.awake() && !core.reset_pending() {
@@ -789,23 +770,5 @@ mod tests {
         assert_eq!(i2chid_lookup_quirks(0x0911, 0x0000), 0);
         assert_eq!(i2chid_lookup_quirks(0, 0), 0);
         assert_eq!(i2chid_lookup_quirks(0x27c6, 0x0d42), I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME);
-    }
-
-    #[test]
-    fn polling_interval() {
-        assert_eq!(polling_interval_ms(true, false, u64::MAX), 2);
-        assert_eq!(polling_interval_ms(false, true, 249_999_999), 2);
-        assert_eq!(polling_interval_ms(false, true, 250_000_000), 5);
-        assert_eq!(polling_interval_ms(false, false, 1_499_999_999), 5);
-        assert_eq!(polling_interval_ms(false, false, 1_500_000_000), 50);
-    }
-
-    #[test]
-    fn input_length() {
-        assert!(!valid_input_length(0, 64));
-        assert!(!valid_input_length(2, 64));
-        assert!(valid_input_length(3, 64));
-        assert!(valid_input_length(64, 64));
-        assert!(!valid_input_length(65, 64));
     }
 }
