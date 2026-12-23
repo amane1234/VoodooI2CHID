@@ -37,6 +37,16 @@ bool i2chid_mt_report_plan(uint32_t contact_count, uint8_t finger_count, uint8_t
  * *current_report advances and the result is false. */
 bool i2chid_mt_report_step(uint8_t* current_report, uint8_t report_count);
 
+/* The contact count maximum to set up for: the device's answer (8 bits of it). The feature is optional and some
+ * devices answer 0: then the logical maximum, at least the fingers of one report, at most assumed_limit. */
+uint8_t i2chid_mt_contact_maximum(uint32_t reported, uint32_t logical_max, uint32_t finger_count, uint32_t assumed_limit);
+
+/* How many of the finger collections to keep: fewer only when the maximum is below their number */
+uint32_t i2chid_mt_finger_count(uint8_t contact_count_maximum, uint32_t finger_count);
+
+/* Reports per frame, rounded up; 0 without finger collections */
+uint32_t i2chid_mt_wrapper_count(uint8_t contact_count_maximum, uint32_t finger_count);
+
 /* Index of the wrapper that the first contact identifier belongs to: ceil((first_identifier + 1) / finger_count) - 1.
  * 0 when finger_count is 0 (the caller does not ask then). */
 uint8_t i2chid_mt_wrapper_index(uint8_t first_identifier, uint8_t finger_count);

@@ -823,30 +823,26 @@ IOReturn VoodooI2CMultitouchHIDEventDriver::parseElements(UInt32 usage) {
 
     // A stylus-only digitiser has no finger collections: the finger bookkeeping below would divide by zero
     if (digitiser.fingers->getCount()) {
-        UInt8 contact_count_maximum = digitiser.contact_count_maximum ? getElementValue(digitiser.contact_count_maximum) : 0;
+        const UInt32 reported_maximum = digitiser.contact_count_maximum ? getElementValue(digitiser.contact_count_maximum) : 0;
+        const UInt32 logical_max = digitiser.contact_count_maximum ? digitiser.contact_count_maximum->getLogicalMax() : 0;
 
-        // The feature is optional, and some devices answer 0 or not at all. Like Linux hid-multitouch, take the logical
-        // maximum then, or at least the fingers that fit into one report; without a transducer the device was dead.
-        if (!contact_count_maximum) {
-            const UInt32 logical_max = digitiser.contact_count_maximum ? digitiser.contact_count_maximum->getLogicalMax() : 0;
-
-            contact_count_maximum = min(max(logical_max, digitiser.fingers->getCount()), kMaxAssumedContacts);
+        const UInt8 contact_count_maximum =
+            i2chid_mt_contact_maximum(reported_maximum, logical_max, digitiser.fingers->getCount(), kMaxAssumedContacts);
+        if (!static_cast<UInt8>(reported_maximum))
             IOLog("%s::%s Device reported no maximum contact count, assuming %d\n", getName(), name, contact_count_maximum);
-        }
 
         // Check if maximum contact count divides by digitiser finger count
         if (contact_count_maximum % digitiser.fingers->getCount() != 0) {
             IOLog("%s::%s Unusual digitiser type: got %d finger collections and a %d maximum contact count\n", getName(), name, digitiser.fingers->getCount(), contact_count_maximum);
 
             // Remove extra fingers from digitiser's finger array if necessary
-            if (contact_count_maximum < digitiser.fingers->getCount()) {
-                while (contact_count_maximum % digitiser.fingers->getCount() != 0)
-                    digitiser.fingers->removeObject(digitiser.fingers->getCount() - 1);
-            }
+            const UInt32 finger_count = i2chid_mt_finger_count(contact_count_maximum, digitiser.fingers->getCount());
+            while (digitiser.fingers->getCount() > finger_count)
+                digitiser.fingers->removeObject(digitiser.fingers->getCount() - 1);
         }
 
         // Rounded up: with 5 contacts in reports of 2 the last report of the frame carries one finger
-        int wrapper_count = (contact_count_maximum + digitiser.fingers->getCount() - 1) / digitiser.fingers->getCount();
+        const int wrapper_count = i2chid_mt_wrapper_count(contact_count_maximum, digitiser.fingers->getCount());
 
         for (int i = 0; i < wrapper_count; i++) {
             VoodooI2CHIDTransducerWrapper* wrapper = VoodooI2CHIDTransducerWrapper::wrapper();

@@ -114,6 +114,30 @@ static bool step(Digitiser& digitiser) {
     return false;
 }
 
+// parseElements(): the finger bookkeeping. fingers is digitiser.fingers->getCount(), which the loop reduces.
+struct Frame {
+    UInt8 contact_count_maximum;
+    UInt32 fingers;
+    int wrapper_count;
+};
+
+static Frame frame(UInt32 element_value, UInt32 logical_max, UInt32 fingers) {
+    static const UInt32 kMaxAssumedContacts = 10;
+    UInt8 contact_count_maximum = element_value;
+    if (!contact_count_maximum) {
+        const UInt32 lower = logical_max > fingers ? logical_max : fingers;
+        contact_count_maximum = lower < kMaxAssumedContacts ? lower : kMaxAssumedContacts;
+    }
+    if (contact_count_maximum % fingers != 0) {
+        if (contact_count_maximum < fingers) {
+            while (contact_count_maximum % fingers != 0)
+                fingers--;
+        }
+    }
+    int wrapper_count = (contact_count_maximum + fingers - 1) / fingers;
+    return {contact_count_maximum, fingers, wrapper_count};
+}
+
 // handleDigitizerReport()
 static UInt8 wrapper_index(UInt8 first_identifier, UInt8 finger_count) {
     return (first_identifier + finger_count) / finger_count - 1;

@@ -113,6 +113,34 @@ pub unsafe extern "C" fn i2chid_mt_report_step(current_report: *mut u8, report_c
     report_step(unsafe { &mut *current_report }, report_count)
 }
 
+/// The reported maximum, or for a device that reports 0 the logical maximum clamped to what is plausible
+#[no_mangle]
+pub extern "C" fn i2chid_mt_contact_maximum(reported: u32, logical_max: u32, finger_count: u32, assumed_limit: u32) -> u8 {
+    match reported as u8 {
+        0 => logical_max.max(finger_count).min(assumed_limit) as u8,
+        maximum => maximum,
+    }
+}
+
+/// With a maximum below the number of finger collections, only that many are kept
+#[no_mangle]
+pub extern "C" fn i2chid_mt_finger_count(contact_count_maximum: u8, finger_count: u32) -> u32 {
+    let maximum = u32::from(contact_count_maximum);
+    if maximum != 0 && maximum < finger_count {
+        maximum
+    } else {
+        finger_count
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn i2chid_mt_wrapper_count(contact_count_maximum: u8, finger_count: u32) -> u32 {
+    if finger_count == 0 {
+        return 0;
+    }
+    u32::from(contact_count_maximum).wrapping_add(finger_count - 1) / finger_count
+}
+
 #[no_mangle]
 pub extern "C" fn i2chid_mt_wrapper_index(first_identifier: u8, finger_count: u8) -> u8 {
     if finger_count == 0 {

@@ -101,6 +101,22 @@ static void test_plan_step() {
     }
 }
 
+static void test_frame() {
+    // no finger collections: the driver does not run this code
+    const uint32_t values[] = {0, 1, 2, 4, 5, 7, 9, 10, 11, 20, 255, 256, 257, 0x10000, 0xFFFFFFFFu};
+    for (uint32_t fingers = 1; fingers < 300; fingers++)
+        for (uint32_t element_value : values)
+            for (uint32_t logical_max : values) {
+                const ref::Frame want = ref::frame(element_value, logical_max, fingers);
+                const uint8_t maximum = i2chid_mt_contact_maximum(element_value, logical_max, fingers, 10);
+                const uint32_t kept = i2chid_mt_finger_count(maximum, fingers);
+                CHECK(maximum == want.contact_count_maximum && kept == want.fingers &&
+                          i2chid_mt_wrapper_count(maximum, kept) == (uint32_t) want.wrapper_count,
+                      "frame value=%u max=%u fingers=%u", element_value, logical_max, fingers);
+            }
+    CHECK(i2chid_mt_wrapper_count(5, 0) == 0, "no finger collections");
+}
+
 static void test_wrapper_index() {
     for (unsigned fc = 1; fc < 256; fc++)
         for (unsigned first = 0; first < 256; first++)
@@ -150,6 +166,7 @@ int main() {
     test_physical_max();
     test_calibrate();
     test_plan_step();
+    test_frame();
     test_wrapper_index();
     test_buttons();
     printf("multitouch core: %llu checks, %llu failures\n", checks, failures);
